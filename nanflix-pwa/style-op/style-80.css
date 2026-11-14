@@ -1,0 +1,1262 @@
+/* ==========================================================================
+   NANFLIX // PRUEBA DE CONCEPTO: ESTÉTICA "VIDEOCLUB-PUNK" (1980s VHS + DIY)
+   ========================================================================== */
+
+:root {
+  /* Paleta Cinta Magnética VHS & Neón de Tienda Nocturna */
+  --bg-vhs-tape: #09080d;         /* Negro cinta magnética */
+  --bg-plastic-case: #14121d;     /* Estuche plástico oscuro */
+  --bg-rack: #1d192b;             /* Estantería de videoclub */
+  --text-label: #f4f1ea;          /* Papel etiqueta adhesiva */
+  --text-muted: #9b93b0;          /* Texto gastado */
+
+  /* Neones 80s + Punk Crudo */
+  --neon-pink: #ff0055;           /* Magenta eléctrico */
+  --neon-cyan: #00f0ff;           /* Cian tracking VHS */
+  --vhs-yellow: #ffe600;          /* Amarillo etiqueta "BE KIND REWIND" */
+  --vhs-orange: #ff5e00;          /* Franja clásica de caja VHS */
+  --vhs-purple: #7b2cbf;          /* Degradado ochentero */
+
+  /* Boletos / Vales de Alquiler VHS (XNO) */
+  --ticket-cream: #fff3b0;
+  --ticket-gold: #ffe600;
+  --ticket-salmon: #ff758f;
+  --ticket-ink: #09080d;
+
+  /* Bordes & Sombras Duras */
+  --border-tape: rgba(0, 240, 255, 0.35);
+  --shadow-pink: 4px 4px 0px var(--neon-pink);
+  --shadow-cyan: 4px 4px 0px var(--neon-cyan);
+  --shadow-yellow: 4px 4px 0px var(--vhs-yellow);
+
+  /* Tipografía */
+  --font-mono: 'Courier New', Courier, monospace;
+  --font-display: Impact, 'Arial Black', 'Haettenschweiler', sans-serif;
+
+  /* Shell Multiplataforma */
+  --topbar-h: 64px;
+  --sidebar-w: 250px;
+  --bottombar-h: 44px;
+}
+
+/* Modos Multiplataforma */
+html[data-platform="tv"] {
+  --topbar-h: 76px;
+  --sidebar-w: 285px;
+  --bottombar-h: 50px;
+  font-size: 18px;
+}
+
+html[data-platform="android"] {
+  --topbar-h: 60px;
+  --sidebar-w: 0px;
+  --bottombar-h: 66px;
+}
+
+* {
+  box-sizing: border-box;
+  border-radius: 0px !important;
+  margin: 0;
+  padding: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html, body {
+  background-color: var(--bg-vhs-tape);
+  color: var(--text-label);
+  font-family: var(--font-mono);
+  height: 100%;
+  overflow-x: hidden;
+  /* Rejilla sutil estilo pantalla CRT / piso de videoclub */
+  background-image:
+    linear-gradient(rgba(0, 240, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 0, 85, 0.03) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+::selection {
+  background: var(--neon-pink);
+  color: var(--vhs-yellow);
+}
+
+/* ==========================================================================
+   1. EFECTO CRT SCANLINES + TRACKING GLITCH (PUNK VHS)
+   ========================================================================== */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0) 0px,
+    rgba(255, 255, 255, 0) 2px,
+    rgba(0, 0, 0, 0.28) 3px,
+    rgba(0, 0, 0, 0.28) 4px
+  );
+}
+
+@keyframes vhsJitter {
+  0%   { transform: translate(0px, 0px) skewX(0deg); }
+  25%  { transform: translate(-2px, 1px) skewX(-1deg); }
+  50%  { transform: translate(2px, -1px) skewX(1deg); }
+  75%  { transform: translate(-1px, -1px) skewX(-0.5deg); }
+  100% { transform: translate(1px, 1px) skewX(0deg); }
+}
+
+/* Utilidades de Color */
+.text-burn {
+  color: var(--vhs-yellow);
+}
+
+/* ==========================================================================
+   2. BOLETOS / VALES DE ALQUILER DE VIDEOCLUB (DINERO XNO)
+   ========================================================================== */
+.xno-ticket {
+  position: relative;
+  background-color: var(--ticket-cream);
+  background-image:
+    radial-gradient(circle at 0 50%, var(--bg-vhs-tape) 6px, transparent 6.5px),
+    radial-gradient(circle at 100% 50%, var(--bg-vhs-tape) 6px, transparent 6.5px),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(9, 8, 13, 0.04) 0px,
+      rgba(9, 8, 13, 0.04) 4px,
+      transparent 4px,
+      transparent 8px
+    );
+  color: var(--ticket-ink);
+  border: 2px solid var(--ticket-ink);
+  box-shadow: var(--shadow-pink);
+  font-family: var(--font-mono);
+  font-weight: 700;
+  display: inline-flex;
+  align-items: stretch;
+  text-transform: uppercase;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.xno-ticket--gold { background-color: var(--ticket-gold); }
+.xno-ticket--salmon { background-color: var(--ticket-salmon); }
+
+.xno-ticket__body {
+  padding: 6px 12px;
+  border: 2px solid var(--ticket-ink);
+  margin: 2px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.xno-ticket__stub {
+  padding: 6px 9px;
+  border-left: 2px dashed var(--ticket-ink);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  background: var(--neon-cyan);
+  color: var(--ticket-ink);
+}
+
+.xno-ticket:is(:hover, :focus-visible) {
+  background-color: var(--neon-cyan);
+  color: var(--ticket-ink);
+  box-shadow: var(--shadow-yellow);
+  animation: vhsJitter 0.16s infinite;
+  outline: 2px solid var(--vhs-yellow);
+}
+
+.ticket-kicker {
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  display: block;
+}
+
+.ticket-amount { font-size: 0.95rem; }
+.ticket-amount--lg { font-size: 1.35rem; margin: 2px 0; }
+.ticket-amount--xl { font-size: 1.65rem; margin: 2px 0; }
+.ticket-full { width: 100%; }
+.ticket-body-full { width: 100%; }
+.ticket-body-center { width: 100%; text-align: center; }
+.ticket-balance-hero { margin-bottom: 16px; }
+.ticket-split-headline { font-size: 1.1rem; margin: 4px 0; }
+
+/* ==========================================================================
+   3. BOTONES ESTILO ETIQUETA ADHESIVA VHS & D-PAD TV
+   ========================================================================== */
+.stamp-btn {
+  background: var(--bg-rack);
+  color: var(--text-label);
+  border: 2px solid var(--neon-cyan);
+  box-shadow: var(--shadow-pink);
+  padding: 9px 14px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+}
+
+.stamp-btn--primary {
+  background: var(--neon-pink);
+  color: var(--text-label);
+  border-color: var(--vhs-yellow);
+  box-shadow: var(--shadow-cyan);
+}
+
+.stamp-btn--sm {
+  padding: 5px 10px;
+  min-height: 32px;
+  font-size: 0.72rem;
+}
+
+.stamp-btn--block {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.stamp-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.stamp-btn:not(:disabled):is(:hover, :focus-visible),
+.tv-focusable:not(:disabled):focus-visible {
+  background: var(--vhs-yellow) !important;
+  color: var(--ticket-ink) !important;
+  border-color: var(--neon-pink) !important;
+  box-shadow: var(--shadow-cyan) !important;
+  animation: vhsJitter 0.18s infinite;
+  outline: 3px solid var(--neon-cyan);
+  outline-offset: 2px;
+}
+
+/* ==========================================================================
+   4. BARRA SUPERIOR (RÓTULO NEÓN DE VIDEOCLUB)
+   ========================================================================== */
+.app-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--topbar-h);
+  background: var(--bg-plastic-case);
+  border-bottom: 3px solid var(--neon-pink);
+  box-shadow: 0 3px 0 var(--neon-cyan);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  gap: 12px;
+}
+
+.brand-lockup {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.brand-stamp {
+  background: linear-gradient(90deg, var(--neon-pink) 0%, var(--vhs-orange) 100%);
+  color: var(--vhs-yellow);
+  font-family: var(--font-display);
+  font-size: 1.55rem;
+  letter-spacing: 0.05em;
+  padding: 2px 12px;
+  border: 2px solid var(--vhs-yellow);
+  box-shadow: var(--shadow-cyan);
+  transform: rotate(-1.2deg);
+  text-transform: uppercase;
+  text-shadow: 2px 2px 0px var(--ticket-ink);
+  user-select: none;
+}
+
+.smpte-clock {
+  font-size: 0.74rem;
+  color: var(--neon-cyan);
+  border: 2px solid var(--neon-cyan);
+  padding: 4px 8px;
+  background: var(--bg-vhs-tape);
+  letter-spacing: 0.08em;
+}
+
+.topbar-search {
+  flex: 1;
+  max-width: 340px;
+  display: flex;
+  align-items: center;
+  border: 2px solid var(--vhs-yellow);
+  background: var(--bg-vhs-tape);
+  padding: 0 8px;
+  height: 38px;
+}
+
+.search-prefix {
+  color: var(--vhs-yellow);
+  margin-right: 6px;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.topbar-search input {
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: var(--text-label);
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  outline: none;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.platform-switcher {
+  display: flex;
+  border: 2px solid var(--neon-cyan);
+  background: var(--bg-vhs-tape);
+}
+
+.platform-btn {
+  background: transparent;
+  color: var(--text-muted);
+  border: none;
+  border-right: 1px solid var(--border-tape);
+  padding: 6px 8px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-transform: uppercase;
+}
+
+.platform-btn:last-child { border-right: none; }
+.platform-btn.active {
+  background: var(--neon-cyan);
+  color: var(--ticket-ink);
+}
+
+/* ==========================================================================
+   5. SIDEBAR LATERAL (ESTANTERÍA DE GÉNEROS VHS)
+   ========================================================================== */
+.app-sidebar {
+  position: fixed;
+  top: var(--topbar-h);
+  bottom: var(--bottombar-h);
+  left: 0;
+  width: var(--sidebar-w);
+  background: var(--bg-plastic-case);
+  border-right: 3px solid var(--neon-cyan);
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 14px 10px;
+  overflow-y: auto;
+}
+
+.sidebar-section-label {
+  font-size: 0.68rem;
+  color: var(--vhs-yellow);
+  background: var(--neon-pink);
+  letter-spacing: 0.12em;
+  padding: 5px 8px;
+  border: 1px solid var(--vhs-yellow);
+  margin-bottom: 10px;
+  text-transform: uppercase;
+  font-weight: 700;
+}
+
+.nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nav-item {
+  width: 100%;
+  text-align: left;
+  background: var(--bg-rack);
+  color: var(--text-label);
+  border: 2px solid var(--border-tape);
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+}
+
+.nav-item.active {
+  background: var(--vhs-yellow);
+  color: var(--ticket-ink);
+  border: 2px solid var(--neon-pink);
+  box-shadow: var(--shadow-pink);
+}
+
+.nav-item:is(:hover, :focus-visible) {
+  background: var(--neon-cyan);
+  color: var(--ticket-ink);
+  box-shadow: var(--shadow-pink);
+  animation: vhsJitter 0.18s infinite;
+}
+
+.booth-status-box {
+  border: 2px solid var(--vhs-yellow);
+  background: var(--bg-vhs-tape);
+  padding: 12px 10px 10px;
+  position: relative;
+  margin-top: 14px;
+  box-shadow: var(--shadow-pink);
+}
+
+.booth-status-box::before {
+  content: "BE KIND // REWIND VHS";
+  position: absolute;
+  top: -10px;
+  left: 8px;
+  background: var(--vhs-yellow);
+  color: var(--ticket-ink);
+  padding: 1px 6px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  border: 1px solid var(--ticket-ink);
+}
+
+.booth-status-content {
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+
+.booth-hint {
+  color: var(--text-muted);
+  margin-top: 4px;
+  font-size: 0.65rem;
+}
+
+/* ==========================================================================
+   6. CONTENEDOR PRINCIPAL & CARTELERA ESTILO LOMO DE VHS
+   ========================================================================== */
+.app-main {
+  margin-top: var(--topbar-h);
+  margin-left: var(--sidebar-w);
+  margin-bottom: var(--bottombar-h);
+  padding: 20px 22px 38px;
+  min-height: calc(100vh - var(--topbar-h) - var(--bottombar-h));
+}
+
+/* Hero Banner Estilo Caja VHS Ochentera (Polaroid / Kodak / Scotch) */
+.hero-marquee {
+  position: relative;
+  border: 3px solid var(--neon-cyan);
+  background:
+    linear-gradient(100deg, rgba(9, 8, 13, 0.96) 42%, rgba(29, 25, 43, 0.85) 100%),
+    repeating-linear-gradient(
+      -45deg,
+      var(--neon-pink) 0px,
+      var(--neon-pink) 10px,
+      var(--vhs-orange) 10px,
+      var(--vhs-orange) 20px,
+      var(--vhs-yellow) 20px,
+      var(--vhs-yellow) 30px
+    );
+  box-shadow: 6px 6px 0px var(--neon-pink);
+  padding: 22px;
+  margin-bottom: 26px;
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 20px;
+  align-items: center;
+}
+
+.hero-marquee::after {
+  content: "NOVEDAD EN VIDEOCLUB // CINTA MASTER HI-FI STEREO";
+  position: absolute;
+  top: -12px;
+  right: 16px;
+  background: var(--neon-pink);
+  color: var(--vhs-yellow);
+  border: 2px solid var(--vhs-yellow);
+  padding: 2px 8px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  transform: rotate(0.8deg);
+}
+
+.hero-title {
+  font-family: var(--font-display);
+  font-size: clamp(1.85rem, 3.5vw, 3.1rem);
+  line-height: 0.96;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+  color: var(--text-label);
+  transform: rotate(-0.8deg);
+  margin: 8px 0 12px;
+  text-shadow: 3px 3px 0px var(--neon-pink), -2px -2px 0px var(--neon-cyan);
+}
+
+.hero-title--compact {
+  font-size: clamp(1.45rem, 2.4vw, 2.1rem);
+}
+
+.hero-synopsis {
+  font-size: 0.85rem;
+  line-height: 1.55;
+  color: var(--text-label);
+  max-width: 58ch;
+}
+
+.hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.74rem;
+  margin-bottom: 12px;
+}
+
+.meta-tag {
+  border: 1px solid var(--neon-cyan);
+  background: var(--bg-vhs-tape);
+  padding: 3px 8px;
+  color: var(--neon-cyan);
+  font-weight: 700;
+}
+
+.meta-tag--burn {
+  border-color: var(--vhs-yellow);
+  background: var(--neon-pink);
+  color: var(--vhs-yellow);
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.handbill-box {
+  border: 2px dashed var(--vhs-yellow);
+  padding: 14px;
+  background: var(--bg-vhs-tape);
+  box-shadow: var(--shadow-cyan);
+}
+
+.handbill-title {
+  font-size: 0.74rem;
+  color: var(--vhs-yellow);
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+
+.handbill-list {
+  list-style: none;
+  font-size: 0.78rem;
+  line-height: 1.65;
+}
+
+/* Encabezado de Sección y Filtros */
+.section-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 3px solid var(--neon-pink);
+  padding-bottom: 8px;
+  margin-bottom: 18px;
+}
+
+.section-title {
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--vhs-yellow);
+  text-shadow: 2px 2px 0px var(--neon-pink);
+  transform: rotate(-0.5deg);
+}
+
+.filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Tarjeta Estilo Carátula / Estuche VHS de Alquiler */
+.film-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(268px, 1fr));
+  gap: 20px;
+}
+
+.filmstrip-card {
+  background: var(--bg-plastic-case);
+  border: 3px solid var(--text-label);
+  /* Franjas laterales estilo lomo de cinta VHS */
+  border-left: 10px solid var(--neon-pink);
+  border-right: 6px solid var(--neon-cyan);
+  box-shadow: var(--shadow-yellow);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  position: relative;
+}
+
+.filmstrip-card:is(:hover, :focus-within) {
+  border-color: var(--vhs-yellow);
+  box-shadow: 6px 6px 0px var(--neon-pink);
+  transform: translate(-2px, -2px);
+}
+
+.filmstrip-code {
+  background: var(--vhs-yellow);
+  color: var(--ticket-ink);
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 4px 10px;
+  display: flex;
+  justify-content: space-between;
+  border-bottom: 2px solid var(--ticket-ink);
+}
+
+.filmstrip-poster {
+  height: 142px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border-bottom: 3px solid var(--neon-pink);
+  position: relative;
+}
+
+.filmstrip-poster-title {
+  font-family: var(--font-display);
+  font-size: 1.38rem;
+  line-height: 1.02;
+  text-transform: uppercase;
+  color: var(--text-label);
+  transform: rotate(-0.6deg);
+  text-shadow: 2px 2px 0px var(--ticket-ink), -1px -1px 0px var(--neon-pink);
+}
+
+.filmstrip-body {
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.filmstrip-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.filmstrip-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 2px dashed var(--border-tape);
+}
+
+/* ==========================================================================
+   7. PANELES GENERALES, GAMIFICACIÓN & PERFIL PGP/NANO
+   ========================================================================== */
+.panel-box {
+  border: 2px solid var(--neon-cyan);
+  background: var(--bg-plastic-case);
+  padding: 18px;
+  box-shadow: var(--shadow-pink);
+}
+
+.panel-box--burn {
+  border-color: var(--vhs-yellow);
+  box-shadow: var(--shadow-cyan);
+}
+
+.panel-subtitle {
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  text-transform: uppercase;
+  color: var(--vhs-yellow);
+  margin: 10px 0 8px;
+  letter-spacing: 0.03em;
+}
+
+.panel-lead, .panel-copy {
+  font-size: 0.84rem;
+  line-height: 1.6;
+  color: var(--text-label);
+  margin-bottom: 14px;
+}
+
+.panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+}
+
+/* Gamificación */
+.gamification-banner,
+.profile-hero-banner {
+  border: 3px solid var(--neon-pink);
+  background: var(--bg-plastic-case);
+  box-shadow: var(--shadow-cyan);
+  padding: 18px;
+  margin-bottom: 20px;
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 18px;
+  align-items: center;
+}
+
+.gamification-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 18px;
+}
+
+.milestone-card {
+  border: 2px solid var(--neon-cyan);
+  background: var(--bg-plastic-case);
+  box-shadow: var(--shadow-pink);
+  display: flex;
+  flex-direction: column;
+}
+
+.milestone-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+}
+
+.milestone-title {
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  color: var(--neon-cyan);
+  text-transform: uppercase;
+}
+
+.milestone-desc {
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.capacity-tiers {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.tier-box {
+  border: 1px solid var(--border-tape);
+  background: var(--bg-vhs-tape);
+  padding: 6px;
+  text-align: center;
+  font-size: 0.68rem;
+  display: flex;
+  flex-direction: column;
+}
+
+.tier-box.active {
+  border: 2px solid var(--vhs-yellow);
+  background: var(--neon-pink);
+  color: var(--vhs-yellow);
+}
+
+.progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.74rem;
+}
+
+.celluloid-progress {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: 3px;
+  padding: 4px;
+  background: var(--bg-vhs-tape);
+  border: 1px solid var(--neon-cyan);
+}
+
+.celluloid-progress span {
+  height: 10px;
+  background: #272238;
+}
+
+.celluloid-progress span.filled {
+  background: var(--vhs-yellow);
+  box-shadow: 0 0 4px var(--vhs-yellow);
+}
+
+.wallet-copy-box {
+  border: 1px dashed var(--neon-cyan);
+  background: var(--bg-vhs-tape);
+  padding: 8px;
+}
+
+.wallet-address-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.wallet-address-row code {
+  font-size: 0.72rem;
+  color: var(--neon-cyan);
+  word-break: break-all;
+}
+
+.faucet-steps {
+  padding-left: 18px;
+  font-size: 0.75rem;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.milestone-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.milestone-actions--stack {
+  flex-direction: column;
+}
+
+.film-select, .film-input {
+  width: 100%;
+  background: var(--bg-vhs-tape);
+  color: var(--text-label);
+  border: 2px solid var(--neon-cyan);
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  outline: none;
+}
+
+/* ==========================================================================
+   8. SECCIÓN PERFIL: MODALIDAD SENCILLA VS AVANZADA & MANUAL SEGURIDAD
+   ========================================================================== */
+.mode-selector-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.mode-card-btn {
+  text-align: left;
+  background: var(--bg-plastic-case);
+  color: var(--text-label);
+  border: 2px solid var(--border-tape);
+  padding: 14px;
+  font-family: var(--font-mono);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mode-card-btn.active {
+  border: 3px solid var(--vhs-yellow);
+  background: var(--bg-rack);
+  box-shadow: var(--shadow-pink);
+}
+
+.mode-card-title {
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  color: var(--neon-cyan);
+  text-transform: uppercase;
+}
+
+.mode-card-desc {
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.profile-workspace {
+  margin-bottom: 22px;
+}
+
+.profile-advanced-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+
+.credential-field-group {
+  margin-bottom: 12px;
+}
+
+.generated-vault-box {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 2px dashed var(--neon-pink);
+}
+
+.seed-warning-box {
+  border: 2px solid var(--neon-pink);
+  background: var(--bg-vhs-tape);
+  padding: 10px;
+  margin-top: 8px;
+}
+
+.seed-words {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.74rem;
+  line-height: 1.5;
+  color: var(--vhs-yellow);
+}
+
+.binding-diagram {
+  border: 2px dashed var(--vhs-yellow);
+  background: var(--bg-vhs-tape);
+  padding: 12px;
+  margin-bottom: 12px;
+  text-align: center;
+}
+
+.binding-node {
+  padding: 8px;
+  border: 1px solid var(--border-tape);
+  background: var(--bg-plastic-case);
+  font-size: 0.76rem;
+}
+
+.binding-node--target {
+  border-color: var(--neon-cyan);
+}
+
+.binding-arrow {
+  padding: 8px 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--neon-pink);
+}
+
+.pgp-signature-block {
+  background: var(--bg-vhs-tape);
+  border: 1px solid var(--neon-cyan);
+  color: var(--neon-cyan);
+  padding: 8px;
+  font-size: 0.68rem;
+  overflow-x: auto;
+  margin-top: 4px;
+}
+
+.security-manual-box {
+  border: 3px solid var(--vhs-yellow);
+  background: var(--bg-plastic-case);
+  box-shadow: var(--shadow-pink);
+  padding: 16px;
+}
+
+.security-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 14px;
+  margin-top: 10px;
+}
+
+.security-rule {
+  border: 1px solid var(--border-tape);
+  background: var(--bg-vhs-tape);
+  padding: 12px;
+  font-size: 0.76rem;
+  line-height: 1.55;
+}
+
+.security-rule strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 0.8rem;
+}
+
+/* ==========================================================================
+   9. BARRA INFERIOR (ANDROID BOTTOM NAV & CONSOLA VIDEOCLUB)
+   ========================================================================== */
+.app-bottombar {
+  position: fixed;
+  bottom: 0;
+  left: var(--sidebar-w);
+  right: 0;
+  height: var(--bottombar-h);
+  background: var(--bg-plastic-case);
+  border-top: 3px solid var(--neon-cyan);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  font-size: 0.74rem;
+}
+
+.mobile-bottom-nav {
+  display: none;
+  width: 100%;
+  height: 100%;
+}
+
+.mobile-nav-btn {
+  flex: 1;
+  background: var(--bg-vhs-tape);
+  color: var(--text-label);
+  border: none;
+  border-right: 1px solid var(--border-tape);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+  min-height: 48px;
+}
+
+.mobile-nav-btn:last-child { border-right: none; }
+.mobile-nav-btn.active {
+  background: var(--neon-pink);
+  color: var(--vhs-yellow);
+}
+
+.mobile-nav-btn--gold {
+  background: var(--vhs-yellow);
+  color: var(--ticket-ink);
+}
+
+.desktop-dock-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 12px;
+}
+
+.dock-shortcuts {
+  color: var(--neon-cyan);
+}
+
+/* ==========================================================================
+   10. MODALES: SALA VCR & TAQUILLA XNO
+   ========================================================================== */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(9, 8, 13, 0.94);
+  z-index: 2000;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+}
+
+.modal-backdrop.open { display: flex; }
+
+.modal-box {
+  width: 100%;
+  max-width: 920px;
+  max-height: 92vh;
+  overflow-y: auto;
+  background: var(--bg-plastic-case);
+  border: 3px solid var(--neon-cyan);
+  box-shadow: 8px 8px 0px var(--neon-pink);
+  padding: 18px;
+}
+
+.modal-box--narrow { max-width: 640px; }
+
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 2px solid var(--neon-pink);
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+}
+
+.modal-title {
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  color: var(--vhs-yellow);
+  text-transform: uppercase;
+}
+
+.cinema-screen-wrap {
+  position: relative;
+  border: 3px solid var(--neon-pink);
+  background: #040308;
+  margin: 12px 0;
+}
+
+#projectorCanvas {
+  width: 100%;
+  height: 280px;
+  display: block;
+}
+
+.reel-frames-bar {
+  display: grid;
+  grid-template-columns: repeat(24, 1fr);
+  gap: 2px;
+  padding: 6px;
+  background: var(--bg-vhs-tape);
+  border-top: 2px dashed var(--neon-cyan);
+  border-bottom: 2px dashed var(--neon-cyan);
+}
+
+.reel-frame {
+  height: 12px;
+  background: #1e1a2e;
+  border: 1px solid #352f4d;
+}
+
+.reel-frame.exposed {
+  background: var(--neon-cyan);
+  border-color: var(--vhs-yellow);
+}
+
+.player-telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.telemetry-stats {
+  font-size: 0.78rem;
+  line-height: 1.55;
+}
+
+.split-grid, .grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.topup-label {
+  font-size: 0.75rem;
+  color: var(--vhs-yellow);
+  font-weight: 700;
+}
+
+.ledger-heading {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  border-top: 1px dashed var(--border-tape);
+  padding-top: 10px;
+  margin-top: 14px;
+}
+
+.ledger-list {
+  max-height: 190px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* ==========================================================================
+   11. RESPONSIVE & MODOS FORZADOS (ANDROID / ANDROID TV / PC)
+   ========================================================================== */
+@media (max-width: 767px) {
+  :root {
+    --sidebar-w: 0px;
+    --bottombar-h: 64px;
+  }
+  .app-sidebar,
+  .desktop-dock-info,
+  .platform-switcher { display: none !important; }
+  .mobile-bottom-nav { display: flex !important; }
+  .topbar-search { display: none; }
+  .topbar-search.mobile-open {
+    display: flex;
+    position: fixed;
+    top: var(--topbar-h);
+    left: 0;
+    right: 0;
+    max-width: 100%;
+    z-index: 1001;
+    border-bottom: 3px solid var(--neon-pink);
+  }
+  .hero-marquee,
+  .gamification-banner,
+  .profile-hero-banner,
+  .mode-selector-grid,
+  .profile-advanced-grid,
+  .split-grid,
+  .grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+html[data-platform="android"] .app-sidebar,
+html[data-platform="android"] .desktop-dock-info,
+html[data-platform="android"] .topbar-search {
+  display: none !important;
+}
+html[data-platform="android"] .mobile-bottom-nav {
+  display: flex !important;
+}
+html[data-platform="android"] .hero-marquee,
+html[data-platform="android"] .gamification-banner,
+html[data-platform="android"] .profile-hero-banner,
+html[data-platform="android"] .mode-selector-grid,
+html[data-platform="android"] .profile-advanced-grid {
+  grid-template-columns: 1fr;
+}
+
+html[data-platform="tv"] .film-grid {
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 24px;
+}
+html[data-platform="tv"] .nav-item {
+  padding: 15px 14px;
+  font-size: 0.95rem;
+}

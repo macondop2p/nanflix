@@ -1,0 +1,885 @@
+<!doctype html>
+<html lang="es" data-platform="auto">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="theme-color" content="#0D0D0D" />
+        <title>NANFLIX // CINE DE 35MM & TAQUILLA NANO (XNO)</title>
+        <link rel="stylesheet" href="styles.css" />
+        <!-- <link rel="stylesheet" href="style-op/style-80.css" />-->
+    </head>
+    <body>
+        <!-- ========================================================================
+       1. BARRA SUPERIOR (TOP APP BAR)
+       ======================================================================== -->
+        <header class="app-topbar">
+            <div class="brand-lockup">
+                <div class="brand-stamp">NANFLIX // 35MM</div>
+                <time class="smpte-clock" id="smpteClock" aria-live="off">00:00:00:00</time>
+            </div>
+
+            <search class="topbar-search" id="topbarSearch" role="search">
+                <label for="searchInput" class="search-prefix">[BUSCAR]</label>
+                <input
+                    type="search"
+                    id="searchInput"
+                    class="tv-focusable"
+                    aria-label="Buscar película, director o rollo de 35mm"
+                    placeholder="Título, director o rollo..."
+                    autocomplete="off" />
+            </search>
+
+            <div class="topbar-actions">
+                <div class="platform-switcher" role="group" aria-label="Simular dispositivo">
+                    <button type="button" class="platform-btn active" data-set-platform="auto" aria-pressed="true">
+                        AUTO
+                    </button>
+                    <button type="button" class="platform-btn" data-set-platform="pc" aria-pressed="false">PC</button>
+                    <button type="button" class="platform-btn" data-set-platform="android" aria-pressed="false">
+                        ANDROID
+                    </button>
+                    <button type="button" class="platform-btn" data-set-platform="tv" aria-pressed="false">
+                        ANDROID TV
+                    </button>
+                </div>
+
+                <!-- Indicador rápido de identidad PGP activa -->
+                <button
+                    type="button"
+                    class="stamp-btn tv-focusable"
+                    id="topbarProfileBtn"
+                    aria-label="Abrir Perfil y Llaves PGP">
+                    <span id="topbarIdentityMode">[SENCILLO]</span>
+                    <span id="topbarPgpShort" class="text-burn">PGP:0x9A3F</span>
+                </button>
+
+                <!-- Boleto de Saldo Nano (XNO) -->
+                <button
+                    type="button"
+                    class="xno-ticket xno-ticket--gold tv-focusable"
+                    id="openTaquillaBtn"
+                    aria-label="Abrir Taquilla Nano XNO">
+                    <span class="xno-ticket__body">
+                        <span class="ticket-kicker">ABONO TAQUILLA</span>
+                        <strong class="ticket-amount" id="headerBalance" aria-live="polite">1.2500 Ӿ</strong>
+                    </span>
+                    <span class="xno-ticket__stub" aria-hidden="true">
+                        <span>NO.048</span>
+                        <span>XNO</span>
+                    </span>
+                </button>
+            </div>
+        </header>
+
+        <!-- ========================================================================
+       2. SIDEBAR LATERAL (NAVEGACIÓN PC & ANDROID TV)
+       ======================================================================== -->
+        <aside class="app-sidebar" aria-label="Navegación Principal">
+            <div>
+                <div class="sidebar-section-label">PROGRAMACIÓN DE SALA</div>
+                <nav class="nav-list">
+                    <button type="button" class="nav-item active tv-focusable" data-view="cartelera">
+                        <span>[01] CARTELERA HOY</span><span aria-hidden="true">►</span>
+                    </button>
+                    <button type="button" class="nav-item tv-focusable" data-view="peliculas">
+                        <span>[02] PELÍCULAS 35MM</span><span aria-hidden="true">●</span>
+                    </button>
+                    <button type="button" class="nav-item tv-focusable" data-view="series">
+                        <span>[03] SERIES POR ROLLOS</span><span aria-hidden="true">●</span>
+                    </button>
+                    <button type="button" class="nav-item tv-focusable" data-view="cabina">
+                        <span>[04] CABINA PROYECCIÓN</span>
+                        <span id="sidebarBoothBadge" class="text-burn">OFF</span>
+                    </button>
+                    <button type="button" class="nav-item tv-focusable" data-view="gamificacion">
+                        <span>[05] MÉRITOS & PREMIOS</span>
+                        <span id="sidebarRankBadge" class="text-burn">NV.1</span>
+                    </button>
+                    <button type="button" class="nav-item tv-focusable" data-view="teatro">
+                        <span>[06] EL TEATRO (ARQ.)</span><span aria-hidden="true">■</span>
+                    </button>
+                    <button type="button" class="nav-item tv-focusable" data-view="perfil">
+                        <span>[07] PERFIL & LLAVES</span>
+                        <span id="sidebarProfileBadge" class="text-burn">CUSTODIA</span>
+                    </button>
+                </nav>
+            </div>
+
+            <section class="booth-status-box" aria-label="Estado del Proyector">
+                <div class="booth-status-content">
+                    <div>PROYECCIONISTA: <strong id="boothStateText" class="text-burn">EN ESPERA</strong></div>
+                    <div>PROPINAS GANADAS: <strong id="boothEarnedText">0.0000 Ӿ</strong></div>
+                    <p class="booth-hint">Comparte bobinas de 35mm con la sala y recibe entradas en taquilla.</p>
+                    <button type="button" class="stamp-btn stamp-btn--block tv-focusable" id="sidebarToggleBoothBtn">
+                        ENCENDER PROYECTOR
+                    </button>
+                </div>
+            </section>
+        </aside>
+
+        <!-- ========================================================================
+       3. ÁREA PRINCIPAL DE CONTENIDO
+       ======================================================================== -->
+        <main class="app-main" id="mainContent">
+            <!-- VISTA A: CARTELERA / PELÍCULAS / SERIES -->
+            <section id="catalogSection" aria-labelledby="sectionHeading">
+                <article class="hero-marquee" id="heroBanner">
+                    <div>
+                        <div class="hero-meta">
+                            <span class="meta-tag meta-tag--burn">FUNCIÓN ESTELAR</span>
+                            <span class="meta-tag">1998 // BLANCO Y NEGRO 35MM</span>
+                            <span class="meta-tag">AFORO: 42 ESPECTADORES EN SALA</span>
+                        </div>
+                        <h1 class="hero-title">LA ÚLTIMA BOBINA DE MEDIANOCHE</h1>
+                        <p class="hero-synopsis">
+                            En un cine subterráneo sin anunciantes ni rastreadores, cada fotograma proyectado corta
+                            directamente un talón hacia los autores y proyeccionistas de la sala.
+                        </p>
+                        <div class="hero-actions">
+                            <button type="button" class="stamp-btn stamp-btn--primary tv-focusable" data-screen-id="0">
+                                ► ENTRAR A LA FUNCIÓN
+                            </button>
+                            <button
+                                type="button"
+                                class="xno-ticket xno-ticket--salmon tv-focusable"
+                                id="heroTaquillaBtn">
+                                <span class="xno-ticket__body">
+                                    <span class="ticket-kicker">TARIFA DE BUTACA</span>
+                                    <span>0.0120 Ӿ / MIN</span>
+                                </span>
+                                <span class="xno-ticket__stub" aria-hidden="true">
+                                    <span>ADMIT</span>
+                                    <span>ONE</span>
+                                </span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <aside class="handbill-box" aria-label="Reparto de Taquilla">
+                        <div class="handbill-title">PROGRAMA DE MANO // REPARTO DE TAQUILLA</div>
+                        <ul class="handbill-list">
+                            <li>■ <strong>60% DIRECTORES Y AUTORES</strong> (Creación original)</li>
+                            <li>■ <strong>30% PROYECCIONISTAS EN CABINA</strong> (Tu equipo compartiendo rollo)</li>
+                            <li>■ <strong>10% MANTENIMIENTO DEL TEATRO</strong> (Cartelera libre)</li>
+                        </ul>
+                    </aside>
+                </article>
+
+                <header class="section-header">
+                    <h2 class="section-title" id="sectionHeading">CARTELERA DE HOY // FUNCIONES EN SALA</h2>
+                    <div class="filter-pills" role="group" aria-label="Filtrar por género">
+                        <button type="button" class="stamp-btn tv-focusable" data-genre="ALL">TODAS</button>
+                        <button type="button" class="stamp-btn tv-focusable" data-genre="NOIR">CINE NOIR</button>
+                        <button type="button" class="stamp-btn tv-focusable" data-genre="SCI-FI">
+                            CIENCIA FICCIÓN
+                        </button>
+                        <button type="button" class="stamp-btn tv-focusable" data-genre="DOCUMENTAL">ARCHIVO</button>
+                    </div>
+                </header>
+
+                <div class="film-grid" id="filmGrid"></div>
+            </section>
+
+            <!-- VISTA B: CABINA DE PROYECCIÓN -->
+            <section id="cabinaSection" hidden aria-labelledby="cabinaHeading">
+                <header class="section-header">
+                    <h2 class="section-title" id="cabinaHeading">CABINA DE PROYECCIÓN // MODO PROYECCIONISTA</h2>
+                </header>
+                <div class="panel-box">
+                    <p class="panel-lead">
+                        Al encender tu proyector, mantienes vivos los rollos de celuloide para otros espectadores en la
+                        sala. Por cada minuto de cinta proyectada, la taquilla te entrega automáticamente el
+                        <strong>30% de las entradas</strong> en Nano (Ӿ).
+                    </p>
+                    <div class="panel-actions">
+                        <button type="button" class="stamp-btn stamp-btn--primary tv-focusable" id="mainToggleBoothBtn">
+                            ENCENDER / APAGAR PROYECTOR
+                        </button>
+                        <div class="xno-ticket xno-ticket--gold">
+                            <div class="xno-ticket__body">
+                                <span class="ticket-kicker">PROPINAS DE CABINA ACUMULADAS</span>
+                                <strong id="cabinaEarnedLarge">0.0000 Ӿ</strong>
+                            </div>
+                            <div class="xno-ticket__stub" aria-hidden="true"><span>30%</span><span>SHARE</span></div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- VISTA C: SISTEMA DE GAMIFICACIÓN -->
+            <section id="gamificacionSection" hidden aria-labelledby="gamifHeading">
+                <header class="section-header">
+                    <h2 class="section-title" id="gamifHeading">MÉRITOS DEL CINECLUB // SISTEMA DE GAMIFICACIÓN</h2>
+                    <div class="meta-tag meta-tag--burn" id="deviceCapacityBadge">
+                        DISPOSITIVO: PC // CAPACIDAD CABINA: 6 ROLLOS
+                    </div>
+                </header>
+
+                <div class="gamification-banner">
+                    <div>
+                        <div class="ticket-kicker text-burn">CREDENCIAL DE OPERADOR ACTIVA</div>
+                        <h3 class="hero-title hero-title--compact" id="playerRankTitle">NOVATO DE SALA</h3>
+                        <p class="hero-synopsis">
+                            Completa los hitos de cabina, reclama monedas en el grifo de Nano y distribuye bobinas
+                            magnéticas para ganar boletos gratuitos de taquilla.
+                        </p>
+                    </div>
+                    <div class="xno-ticket xno-ticket--gold">
+                        <div class="xno-ticket__body">
+                            <span class="ticket-kicker">RECOMPENSAS DE MÉRITOS</span>
+                            <strong class="ticket-amount--lg" id="gamificationRewardsTotal">0.0000 Ӿ</strong>
+                            <span class="ticket-kicker" id="milestonesCompletedCount">0 / 3 HITOS COMPLETADOS</span>
+                        </div>
+                        <div class="xno-ticket__stub" aria-hidden="true"><span>CLUB</span><span>VIP</span></div>
+                    </div>
+                </div>
+
+                <div class="gamification-grid">
+                    <article class="milestone-card" id="milestoneProjectionist">
+                        <div class="filmstrip-code">
+                            <span>HITO 01 // PROYECCIONISTA</span>
+                            <span id="projStatusTag">EN CURSO</span>
+                        </div>
+                        <div class="milestone-body">
+                            <h3 class="milestone-title">MANTENER ROLLOS EN CABINA</h3>
+                            <p class="milestone-desc">
+                                Conserva capítulos o películas activas según la capacidad de tu dispositivo:
+                                <strong>Android (2)</strong>, <strong>Android TV (4)</strong> o <strong>PC (6)</strong>.
+                            </p>
+                            <div class="capacity-tiers" id="capacityTiers">
+                                <div class="tier-box" data-tier="2"><span>ANDROID</span><strong>2 ROLLOS</strong></div>
+                                <div class="tier-box" data-tier="4">
+                                    <span>ANDROID TV</span><strong>4 ROLLOS</strong>
+                                </div>
+                                <div class="tier-box" data-tier="6">
+                                    <span>PC CABINA</span><strong>6 ROLLOS</strong>
+                                </div>
+                            </div>
+                            <div class="progress-meta">
+                                <span
+                                    >EN CABINA: <strong id="activeReelsCount">1</strong> /
+                                    <strong id="targetReelsCount">6</strong> ROLLOS</span
+                                >
+                                <span id="projPercentText">17%</span>
+                            </div>
+                            <div class="celluloid-progress" id="projProgressBar" aria-hidden="true"></div>
+                            <div class="milestone-actions">
+                                <button type="button" class="stamp-btn tv-focusable" data-reel-delta="-1">
+                                    [-] RETIRAR
+                                </button>
+                                <button
+                                    type="button"
+                                    class="stamp-btn stamp-btn--primary tv-focusable"
+                                    data-reel-delta="1">
+                                    [+] CARGAR ROLLO
+                                </button>
+                            </div>
+                        </div>
+                    </article>
+
+                    <article class="milestone-card" id="milestoneFaucet">
+                        <div class="filmstrip-code">
+                            <span>HITO 02 // TAQUILLA GRATUITA</span>
+                            <span id="faucetStatusTag">DISPONIBLE</span>
+                        </div>
+                        <div class="milestone-body">
+                            <h3 class="milestone-title">RECOLECCIÓN DE MONEDAS (XNO)</h3>
+                            <p class="milestone-desc">
+                                Copia tu dirección activa, ábrela en el grifo oficial de Nano, pégala para recibir
+                                monedas gratis y compra tickets de función.
+                            </p>
+                            <div class="wallet-copy-box">
+                                <span class="ticket-kicker text-burn">TU DIRECCIÓN NANO (XNO):</span>
+                                <div class="wallet-address-row">
+                                    <code id="userNanoAddress"
+                                        >nano_35mm89a7f4c2e1b0d9a3c5e7f1b2d4a6c8e0f9a1cine89a</code
+                                    >
+                                    <button
+                                        type="button"
+                                        class="stamp-btn stamp-btn--sm tv-focusable"
+                                        id="copyFaucetNanoBtn">
+                                        COPIAR
+                                    </button>
+                                </div>
+                            </div>
+                            <ol class="faucet-steps">
+                                <li>Copia tu dirección con el botón superior.</li>
+                                <li>Entra a <strong>nanodrop.io</strong> y pégala en el dispensador.</li>
+                                <li>Regresa y acredita tus monedas para tickets.</li>
+                            </ol>
+                            <div class="milestone-actions milestone-actions--stack">
+                                <a
+                                    href="https://nanodrop.io/"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    class="xno-ticket xno-ticket--gold ticket-full tv-focusable"
+                                    id="faucetExternalLink">
+                                    <span class="xno-ticket__body">
+                                        <span class="ticket-kicker">ABRIR DISPENSADOR EXTERNO</span>
+                                        <strong>IR A NANODROP.IO ↗</strong>
+                                    </span>
+                                    <span class="xno-ticket__stub" aria-hidden="true"
+                                        ><span>FREE</span><span>XNO</span></span
+                                    >
+                                </a>
+                                <button
+                                    type="button"
+                                    class="stamp-btn stamp-btn--primary stamp-btn--block tv-focusable"
+                                    id="claimFaucetBtn">
+                                    ✔ YA PEGUÉ MI DIRECCIÓN (+0.0500 Ӿ)
+                                </button>
+                            </div>
+                        </div>
+                    </article>
+
+                    <article class="milestone-card" id="milestoneDistributor">
+                        <div class="filmstrip-code">
+                            <span>HITO 03 // DISTRIBUIDOR</span>
+                            <span id="distStatusTag">0 / 3 AMIGOS</span>
+                        </div>
+                        <div class="milestone-body">
+                            <h3 class="milestone-title">COMPARTIR ENLACE MAGNÉTICO</h3>
+                            <p class="milestone-desc">
+                                Comparte la bobina magnética de una película con tus amigos. Gana
+                                <strong>+0.0250 Ӿ</strong> en tickets por cada amigo invitado (meta: 3 amigos).
+                            </p>
+                            <label class="ticket-kicker" for="magnetFilmSelect">SELECCIONAR BOBINA DE CARTELERA:</label>
+                            <select id="magnetFilmSelect" class="film-select tv-focusable"></select>
+                            <div class="wallet-copy-box">
+                                <span class="ticket-kicker text-burn">ENLACE MAGNÉTICO:</span>
+                                <div class="wallet-address-row">
+                                    <code id="magnetLinkPreview">magnet:?xt=urn:btih:35mm001&dn=LA_ULTIMA_BOBINA</code>
+                                </div>
+                            </div>
+                            <div class="progress-meta">
+                                <span>AMIGOS INVITADOS: <strong id="friendsInvitedCount">0</strong> / 3</span>
+                                <span id="distBonusText">BONO: 0.0000 Ӿ</span>
+                            </div>
+                            <div class="celluloid-progress" id="distProgressBar" aria-hidden="true"></div>
+                            <div class="milestone-actions">
+                                <button
+                                    type="button"
+                                    class="stamp-btn stamp-btn--primary stamp-btn--block tv-focusable"
+                                    id="shareMagnetBtn">
+                                    ► COMPARTIR ENLACE MAGNÉTICO
+                                </button>
+                            </div>
+                        </div>
+                    </article>
+                </div>
+            </section>
+
+            <!-- VISTA D: ARQUITECTURA DEL TEATRO -->
+            <section id="teatroSection" hidden aria-labelledby="teatroHeading">
+                <header class="section-header">
+                    <h2 class="section-title" id="teatroHeading">ARQUITECTURA DEL TEATRO // WEB LIMPIA</h2>
+                </header>
+                <div class="film-grid">
+                    <article class="panel-box">
+                        <h3 class="panel-subtitle">01. TAQUILLA LOCAL SIN RASTREO</h3>
+                        <p class="panel-copy">
+                            Tus llaves PGP y talonario de Nano (XNO) operan sin rastreadores ni intermediarios. Cero
+                            anuncios y cero comisiones de red.
+                        </p>
+                    </article>
+                    <article class="panel-box panel-box--burn">
+                        <h3 class="panel-subtitle">02. PROYECCIÓN ENTRE ESPECTADORES</h3>
+                        <p class="panel-copy">
+                            Los rollos de 35mm viajan directamente de cabina a cabina entre los asistentes de la función
+                            sin servidores centrales de video.
+                        </p>
+                    </article>
+                    <div class="xno-ticket ticket-full">
+                        <div class="xno-ticket__body ticket-body-full">
+                            <span class="ticket-kicker">REPARTO INSTANTÁNEO DE TAQUILLA</span>
+                            <strong class="ticket-split-headline">60% AUTORES // 30% CABINA // 10% TEATRO</strong>
+                            <span class="ticket-kicker"
+                                >CADA SEGUNDO DE PROYECCIÓN CORTA UN MICRO-TALÓN SIN INTERMEDIARIOS.</span
+                            >
+                        </div>
+                        <div class="xno-ticket__stub" aria-hidden="true"><span>0.000</span><span>FEES</span></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ======================================================================
+         VISTA E: PERFIL, ACCESO PGP & SOBERANÍA NANO (XNO)
+         ====================================================================== -->
+            <section id="perfilSection" hidden aria-labelledby="perfilHeading">
+                <header class="section-header">
+                    <h2 class="section-title" id="perfilHeading">
+                        CREDENCIAL DE ESPECTADOR // ACCESO PGP & NANO (XNO)
+                    </h2>
+                    <div class="meta-tag meta-tag--burn" id="profileAuthStatusBadge">
+                        SESIÓN ACTIVA: MODO SENCILLO (CUSTODIA INICIAL)
+                    </div>
+                </header>
+
+                <!-- Banner de Estado de Identidad y Verificación PGP -->
+                <div class="profile-hero-banner">
+                    <div>
+                        <div class="ticket-kicker text-burn">PASAPORTE CRIPTOGRÁFICO DE SALA</div>
+                        <h3 class="hero-title hero-title--compact" id="profileDisplayAlias">
+                            ESPECTADOR_048@NANFLIX.35MM
+                        </h3>
+                        <p class="hero-synopsis">
+                            Tu ingreso a la sala se autentica firmando un desafío único con tu llave
+                            <strong>PGP</strong> vinculada a tu talonario <strong>Nano (XNO)</strong>, sin contraseñas
+                            tradicionales ni correo electrónico obligatorio.
+                        </p>
+                        <div class="hero-actions">
+                            <button
+                                type="button"
+                                class="stamp-btn stamp-btn--primary tv-focusable"
+                                id="verifyPgpLoginBtn">
+                                [✓] PROBAR ACCESO / FIRMAR RETO PGP
+                            </button>
+                            <span class="meta-tag" id="lastLoginSignature">ÚLTIMA FIRMA: VERIFICADA EN LOCAL</span>
+                        </div>
+                    </div>
+
+                    <div class="xno-ticket xno-ticket--gold">
+                        <div class="xno-ticket__body">
+                            <span class="ticket-kicker">IDENTIDAD ACTIVA EN TAQUILLA</span>
+                            <strong id="profileActiveModeTitle">MODO SENCILLO</strong>
+                            <span class="ticket-kicker" id="profileActiveFingerprint">PGP: 9A3F 88C1 44E0 7B12</span>
+                            <span class="ticket-kicker" id="profileLinkStatusTag">ESTADO: PROVEÍDO POR EL TEATRO</span>
+                        </div>
+                        <div class="xno-ticket__stub" aria-hidden="true">
+                            <span>PGP</span>
+                            <span>XNO</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Selector de Modalidad (Modo Sencillo vs Modo Avanzado) -->
+                <div class="mode-selector-grid" role="tablist" aria-label="Modalidad de identidad PGP y Nano">
+                    <button
+                        type="button"
+                        class="mode-card-btn active tv-focusable"
+                        id="selectSimpleModeBtn"
+                        role="tab"
+                        aria-selected="true">
+                        <span class="ticket-kicker text-burn">MODALIDAD 01 // SIN FRICCIÓN</span>
+                        <strong class="mode-card-title">MODO SENCILLO (CENTRALIZADO INICIAL)</strong>
+                        <span class="mode-card-desc">
+                            Identidad PGP y dirección Nano provistas automáticamente por el operador del teatro para
+                            entrar de inmediato.
+                        </span>
+                    </button>
+
+                    <button
+                        type="button"
+                        class="mode-card-btn tv-focusable"
+                        id="selectAdvancedModeBtn"
+                        role="tab"
+                        aria-selected="false">
+                        <span class="ticket-kicker text-burn">MODALIDAD 02 // AUTO-CUSTODIA TOTAL</span>
+                        <strong class="mode-card-title">MODO AVANZADO (DESCENTRALIZADO + VÍNCULO)</strong>
+                        <span class="mode-card-desc">
+                            Genera tu propio par de llaves PGP y semilla Nano local, y firma la vinculación con tu
+                            cuenta inicial.
+                        </span>
+                    </button>
+                </div>
+
+                <!-- PANEL MODALIDAD 1: MODO SENCILLO -->
+                <div class="profile-workspace" id="simpleModePanel">
+                    <article class="panel-box">
+                        <div class="filmstrip-code">
+                            <span>CREDENCIAL PROVEÍDA // CUSTODIA DEL TEATRO</span>
+                            <span>LISTA PARA USAR</span>
+                        </div>
+                        <h3 class="panel-subtitle">IDENTIDAD INICIAL ASIGNADA POR EL OPERADOR</h3>
+                        <p class="panel-copy">
+                            Ideal para comenzar a ver películas y ganar propinas en cabina al instante. El servidor del
+                            teatro custodia temporalmente tus llaves hasta que decidas migrar al
+                            <strong>Modo Avanzado</strong>.
+                        </p>
+
+                        <div class="credential-field-group">
+                            <label class="ticket-kicker text-burn" for="simplePgpPubKey"
+                                >LLAVE PÚBLICA PGP ASIGNADA (FINGERPRINT):</label
+                            >
+                            <div class="wallet-address-row">
+                                <code id="simplePgpPubKey">pgp_custodia_9A3F88C144E07B12D901F4A8C3E2B109</code>
+                                <button
+                                    type="button"
+                                    class="stamp-btn stamp-btn--sm tv-focusable"
+                                    data-copy-target="simplePgpPubKey">
+                                    COPIAR PGP
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="credential-field-group">
+                            <label class="ticket-kicker text-burn" for="simpleNanoAddr"
+                                >DIRECCIÓN NANO (XNO) INICIAL:</label
+                            >
+                            <div class="wallet-address-row">
+                                <code id="simpleNanoAddr">nano_35mm89a7f4c2e1b0d9a3c5e7f1b2d4a6c8e0f9a1cine89a</code>
+                                <button
+                                    type="button"
+                                    class="stamp-btn stamp-btn--sm tv-focusable"
+                                    data-copy-target="simpleNanoAddr">
+                                    COPIAR XNO
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="panel-actions">
+                            <button
+                                type="button"
+                                class="stamp-btn stamp-btn--primary tv-focusable"
+                                id="activateSimpleModeBtn">
+                                ► USAR ESTA IDENTIDAD SENCILLA PARA INGRESAR
+                            </button>
+                            <button type="button" class="stamp-btn tv-focusable" id="jumpToAdvancedBtn">
+                                MIGRAR A MODO AVANZADO →
+                            </button>
+                        </div>
+                    </article>
+                </div>
+
+                <!-- PANEL MODALIDAD 2: MODO AVANZADO (GENERACIÓN + VINCULACIÓN) -->
+                <div class="profile-workspace" id="advancedModePanel" hidden>
+                    <div class="profile-advanced-grid">
+                        <!-- Paso 1: Generar o Importar PGP y Nano propios -->
+                        <article class="panel-box panel-box--burn">
+                            <div class="filmstrip-code">
+                                <span>PASO 01 // GENERACIÓN LOCAL</span>
+                                <span>CERO CUSTODIA</span>
+                            </div>
+                            <h3 class="panel-subtitle">GENERAR TU PROPIO PGP Y BILLETERA NANO</h3>
+                            <p class="panel-copy">
+                                Crea un par de llaves criptográficas PGP (Ed25519) y una dirección Nano soberana
+                                directamente en la memoria de tu dispositivo.
+                            </p>
+
+                            <div class="credential-field-group">
+                                <label class="ticket-kicker" for="customAliasInput"
+                                    >ALIAS DE PROYECCIONISTA (OPCIONAL):</label
+                                >
+                                <input
+                                    type="text"
+                                    id="customAliasInput"
+                                    class="film-input tv-focusable"
+                                    placeholder="ej. operador_nocturno"
+                                    value="operador_soberano" />
+                            </div>
+
+                            <div class="credential-field-group">
+                                <label class="ticket-kicker" for="customPassphraseInput"
+                                    >FRASE DE PASO PGP (PARA CIFRAR LLAVE PRIVADA):</label
+                                >
+                                <input
+                                    type="password"
+                                    id="customPassphraseInput"
+                                    class="film-input tv-focusable"
+                                    placeholder="Mínimo 12 caracteres..." />
+                            </div>
+
+                            <button
+                                type="button"
+                                class="stamp-btn stamp-btn--primary stamp-btn--block tv-focusable"
+                                id="generateSovereignKeysBtn">
+                                ⚡ GENERAR NUEVO PAR PGP + SEMILLA NANO (XNO)
+                            </button>
+
+                            <div class="generated-vault-box" id="generatedVaultBox" hidden>
+                                <div class="credential-field-group">
+                                    <span class="ticket-kicker text-burn">NUEVA LLAVE PÚBLICA PGP PROPIA:</span>
+                                    <div class="wallet-address-row">
+                                        <code id="advPgpPubKey">---</code>
+                                        <button
+                                            type="button"
+                                            class="stamp-btn stamp-btn--sm tv-focusable"
+                                            data-copy-target="advPgpPubKey">
+                                            COPIAR
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="credential-field-group">
+                                    <span class="ticket-kicker text-burn">NUEVA DIRECCIÓN NANO (XNO) SOBERANA:</span>
+                                    <div class="wallet-address-row">
+                                        <code id="advNanoAddr">---</code>
+                                        <button
+                                            type="button"
+                                            class="stamp-btn stamp-btn--sm tv-focusable"
+                                            data-copy-target="advNanoAddr">
+                                            COPIAR
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="seed-warning-box">
+                                    <div class="ticket-kicker text-burn">
+                                        SEMILLA SECRETA NANO (24 PALABRAS — NO COMPARTIR):
+                                    </div>
+                                    <code id="advNanoSeed" class="seed-words">---</code>
+                                </div>
+                            </div>
+                        </article>
+
+                        <!-- Paso 2: Vincular identidad centralizada a la descentralizada -->
+                        <article class="panel-box">
+                            <div class="filmstrip-code">
+                                <span>PASO 02 // PUENTE CRIPTOGRÁFICO</span>
+                                <span id="bindingStatusCode">SIN VINCULAR</span>
+                            </div>
+                            <h3 class="panel-subtitle">VINCULAR IDENTIDAD CENTRALIZADA → DESCENTRALIZADA</h3>
+                            <p class="panel-copy">
+                                Firma una prueba criptográfica cruzada entre tu credencial inicial provista por el
+                                teatro y tu nueva identidad PGP/Nano. Esto transfiere tu saldo y rango sin revelar tu
+                                semilla privada.
+                            </p>
+
+                            <div class="binding-diagram">
+                                <div class="binding-node">
+                                    <span class="ticket-kicker">ORIGEN (CENTRALIZADO)</span>
+                                    <strong id="bindSourceSummary">PGP:0x9A3F // nano_35mm...cine89a</strong>
+                                </div>
+                                <div class="binding-arrow" aria-hidden="true">
+                                    ▼ FIRMA CRUZADA PGP + TRANSFERENCIA XNO ▼
+                                </div>
+                                <div class="binding-node binding-node--target">
+                                    <span class="ticket-kicker text-burn">DESTINO (DESCENTRALIZADO)</span>
+                                    <strong id="bindTargetSummary">GENERA TUS LLAVES EN EL PASO 01</strong>
+                                </div>
+                            </div>
+
+                            <div class="credential-field-group" id="signatureProofBox" hidden>
+                                <span class="ticket-kicker text-burn"
+                                    >CERTIFICADO DE VINCULACIÓN FIRMADO (PGP ARMORED):</span
+                                >
+                                <pre class="pgp-signature-block" id="pgpBindingCertificate"></pre>
+                            </div>
+
+                            <button
+                                type="button"
+                                class="stamp-btn stamp-btn--primary stamp-btn--block tv-focusable"
+                                id="bindIdentitiesBtn"
+                                disabled>
+                                🔗 VINCULAR IDENTIDADES Y MIGRAR SALDO XNO
+                            </button>
+                        </article>
+                    </div>
+                </div>
+
+                <!-- ====================================================================
+           RECOMENDACIONES DE SEGURIDAD (ESTÉTICA FANZINE / CUARTO OSCURO)
+           ==================================================================== -->
+                <article class="security-manual-box" aria-labelledby="securityManualHeading">
+                    <div class="filmstrip-code">
+                        <span>MANUAL DE SEGURIDAD DE CABINA // PROTOCOLO DE CUSTODIA</span>
+                        <span>LECTURA OBLIGATORIA</span>
+                    </div>
+                    <h3 class="panel-subtitle" id="securityManualHeading">
+                        RECOMENDACIONES DE SEGURIDAD PARA PGP Y NANO (XNO)
+                    </h3>
+
+                    <div class="security-grid">
+                        <div class="security-rule">
+                            <strong class="text-burn">[01] RESGUARDA TU SEMILLA EN PAPEL</strong>
+                            <p>
+                                En <strong>Modo Avanzado</strong>, nadie puede recuperar tus 24 palabras de Nano ni tu
+                                llave privada PGP. Escríbelas en papel físico fuera de línea y nunca las subas a la nube
+                                ni tomes capturas de pantalla.
+                            </p>
+                        </div>
+
+                        <div class="security-rule">
+                            <strong class="text-burn">[02] USA UNA FRASE DE PASO FUERTE</strong>
+                            <p>
+                                Protege tu llave privada PGP con una frase de paso de al menos 4 palabras aleatorias. Si
+                                alguien accede a tu navegador o dispositivo Android, no podrá firmar ingresos ni
+                                autorizar retiros sin ella.
+                            </p>
+                        </div>
+
+                        <div class="security-rule">
+                            <strong class="text-burn">[03] MIGRA PRONTO DEL MODO SENCILLO</strong>
+                            <p>
+                                El <strong>Modo Sencillo</strong> es útil para probar la sala rápidamente, pero el
+                                operador custodia tus llaves. En cuanto acumules saldo XNO o méritos, genera tus propias
+                                llaves y ejecuta la vinculación.
+                            </p>
+                        </div>
+
+                        <div class="security-rule">
+                            <strong class="text-burn">[04] VERIFICA LA DIRECCIÓN DE DESTINO</strong>
+                            <p>
+                                Las transacciones en la red Nano (XNO) son instantáneas e irreversibles. Antes de
+                                vincular o recibir fondos externos, comprueba siempre los primeros 10 y últimos 7
+                                caracteres de tu dirección <code>nano_...</code>.
+                            </p>
+                        </div>
+                    </div>
+                </article>
+            </section>
+        </main>
+
+        <!-- ========================================================================
+       4. BARRA INFERIOR (ANDROID BOTTOM NAV & CONSOLA PC/TV)
+       ======================================================================== -->
+        <footer class="app-bottombar">
+            <nav class="mobile-bottom-nav" aria-label="Navegación Móvil">
+                <button type="button" class="mobile-nav-btn active" data-mobile-view="cartelera">
+                    <span aria-hidden="true">[►]</span><span>CARTELERA</span>
+                </button>
+                <button type="button" class="mobile-nav-btn" id="mobileSearchToggle">
+                    <span aria-hidden="true">[?]</span><span>BUSCAR</span>
+                </button>
+                <button type="button" class="mobile-nav-btn" data-mobile-view="cabina">
+                    <span aria-hidden="true">[◎]</span><span>CABINA</span>
+                </button>
+                <button type="button" class="mobile-nav-btn" data-mobile-view="gamificacion">
+                    <span aria-hidden="true">[★]</span><span>MÉRITOS</span>
+                </button>
+                <button type="button" class="mobile-nav-btn" data-mobile-view="perfil">
+                    <span aria-hidden="true">[🔑]</span><span>PERFIL</span>
+                </button>
+                <button type="button" class="mobile-nav-btn mobile-nav-btn--gold" id="mobileTaquillaBtn">
+                    <span aria-hidden="true">[Ӿ]</span><span>TAQUILLA</span>
+                </button>
+            </nav>
+
+            <div class="desktop-dock-info">
+                <div>
+                    <span class="text-burn">● SALA ABIERTA</span> // NITIDEZ DE CINTA: <strong>98.4% (24 FPS)</strong>
+                </div>
+                <div class="dock-shortcuts">
+                    [↑↓←→] MOVER FOCO &nbsp; [ENTER] PROYECTAR &nbsp; [T] TAQUILLA XNO &nbsp; [P] PERFIL PGP
+                </div>
+                <div>AFORO TOTAL: <strong>148 ESPECTADORES EN SALA</strong></div>
+            </div>
+        </footer>
+
+        <!-- ========================================================================
+       5. MODAL 1: SALA DE PROYECCIÓN EN VIVO
+       ======================================================================== -->
+        <div
+            class="modal-backdrop"
+            id="screeningModal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="playerTitle"
+            aria-hidden="true">
+            <div class="modal-box">
+                <header class="modal-header">
+                    <div>
+                        <div class="ticket-kicker text-burn">SALA PRINCIPAL // PROYECCIÓN EN CURSO</div>
+                        <h2 id="playerTitle" class="modal-title">TÍTULO</h2>
+                    </div>
+                    <button type="button" class="stamp-btn tv-focusable" id="closePlayerBtn">
+                        [X] SALIR DE LA SALA
+                    </button>
+                </header>
+
+                <div class="cinema-screen-wrap">
+                    <canvas id="projectorCanvas" width="860" height="280"></canvas>
+                    <div class="reel-frames-bar" id="reelFramesBar" aria-hidden="true"></div>
+                </div>
+
+                <div class="player-telemetry">
+                    <div class="telemetry-stats">
+                        <div>
+                            ESPECTADORES EN SALA: <strong id="playerAudience">42</strong> // PROYECCIONISTAS:
+                            <strong id="playerProjectionists">14</strong>
+                        </div>
+                        <div>
+                            AVANCE DE CINTA: <strong id="playerTapeSpeed">1.8 ft/s</strong> // TIEMPO EN SALA:
+                            <strong id="playerElapsed">00:00</strong>
+                        </div>
+                    </div>
+
+                    <div class="xno-ticket xno-ticket--salmon">
+                        <div class="xno-ticket__body">
+                            <span class="ticket-kicker">TALÓN CORTADO EN ESTA FUNCIÓN</span>
+                            <strong class="ticket-amount" id="sessionSpentText">0.0000 Ӿ</strong>
+                        </div>
+                        <div class="xno-ticket__stub" aria-hidden="true"><span>EN VIVO</span><span>XNO</span></div>
+                    </div>
+                </div>
+
+                <div class="split-grid">
+                    <div class="xno-ticket ticket-full">
+                        <div class="xno-ticket__body ticket-body-full">
+                            <span class="ticket-kicker">DIRECTORES Y AUTORES (60%)</span>
+                            <strong id="splitCreators">0.0000 Ӿ</strong>
+                        </div>
+                    </div>
+                    <div class="xno-ticket xno-ticket--gold ticket-full">
+                        <div class="xno-ticket__body ticket-body-full">
+                            <span class="ticket-kicker">PROYECCIONISTAS CABINA (30%)</span>
+                            <strong id="splitBooth">0.0000 Ӿ</strong>
+                        </div>
+                    </div>
+                    <div class="xno-ticket xno-ticket--salmon ticket-full">
+                        <div class="xno-ticket__body ticket-body-full">
+                            <span class="ticket-kicker">MANTENIMIENTO TEATRO (10%)</span>
+                            <strong id="splitTheater">0.0000 Ӿ</strong>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ========================================================================
+       6. MODAL 2: TAQUILLA & TALONARIO NANO (XNO)
+       ======================================================================== -->
+        <div
+            class="modal-backdrop"
+            id="taquillaModal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="taquillaTitle"
+            aria-hidden="true">
+            <div class="modal-box modal-box--narrow">
+                <header class="modal-header">
+                    <h2 id="taquillaTitle" class="modal-title">TAQUILLA DE CINE // MONEDERO NANO (XNO)</h2>
+                    <button type="button" class="stamp-btn tv-focusable" id="closeTaquillaBtn">[X] CERRAR</button>
+                </header>
+
+                <div class="xno-ticket xno-ticket--gold ticket-full ticket-balance-hero">
+                    <div class="xno-ticket__body ticket-body-full">
+                        <span class="ticket-kicker">SALDO DISPONIBLE EN TALONARIO LOCAL</span>
+                        <strong class="ticket-amount--xl" id="modalBalance">1.2500 Ӿ</strong>
+                        <span class="ticket-kicker" id="modalWalletAddressLabel"
+                            >DIRECCIÓN: nano_35mm...cine89a // SIN COMISIONES</span
+                        >
+                    </div>
+                    <div class="xno-ticket__stub" aria-hidden="true"><span>ADMIT</span><span>ALL</span></div>
+                </div>
+
+                <div class="topup-label">COMPRAR TALONARIO DE ENTRADAS (RECARGA INSTANTÁNEA):</div>
+                <div class="grid-3 topup-grid">
+                    <button type="button" class="xno-ticket tv-focusable" data-add-funds="0.5">
+                        <span class="xno-ticket__body ticket-body-center">
+                            <span class="ticket-kicker">MATINÉ</span>
+                            <strong>+0.50 Ӿ</strong>
+                        </span>
+                    </button>
+                    <button type="button" class="xno-ticket xno-ticket--gold tv-focusable" data-add-funds="1.0">
+                        <span class="xno-ticket__body ticket-body-center">
+                            <span class="ticket-kicker">FUNCIÓN DOBLE</span>
+                            <strong>+1.00 Ӿ</strong>
+                        </span>
+                    </button>
+                    <button type="button" class="xno-ticket xno-ticket--salmon tv-focusable" data-add-funds="5.0">
+                        <span class="xno-ticket__body ticket-body-center">
+                            <span class="ticket-kicker">ABONO ANUAL</span>
+                            <strong>+5.00 Ӿ</strong>
+                        </span>
+                    </button>
+                </div>
+
+                <div class="ledger-heading">LIBRO MAYOR DE TAQUILLA (TALONES CORTADOS EN ESTA SESIÓN):</div>
+                <div class="ledger-list" id="ledgerList"></div>
+            </div>
+        </div>
+
+        <script src="app.js"></script>
+    </body>
+</html>

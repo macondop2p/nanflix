@@ -1,0 +1,31 @@
+nanflix-pwa/
+├── index.html                        # Shell mínimo (~25 líneas)
+├── styles.css
+├── app.js
+└── components/
+    ├── ui-loader.js                  # Ensamblador del DOM e inicializador de app.js
+    ├── topbar.js                     # 1. Barra superior, reloj SMPTE y selector de plataforma
+    ├── sidebar.js                    # 2. Navegación lateral PC/TV y estado de cabina
+    ├── view-catalog.js               # 3A. Afiche estelar, filtros y grilla de cartelera
+    ├── view-cabina.js                # 3B. Panel de modo proyeccionista
+    ├── view-gamificacion.js          # 3C. Hitos, faucet Nano y enlaces magnéticos
+    ├── view-teatro.js                # 3D. Arquitectura y reparto 60/30/10
+    ├── view-perfil.js                # 3E. Credenciales PGP, modo sencillo/avanzado y manual
+    ├── bottombar.js                  # 4. Navegación móvil y consola inferior PC/TV
+    └── modals.js                     # 5 & 6. Modales de Sala de Proyección y Taquilla XNO
+    
+   nanflix-pwa/
+├── index.html
+├── styles.css
+├── app.js                         # Punto de entrada / Orquestador principal
+└── js/
+    ├── constants.js               # Catálogo 35mm, perfiles de dispositivo, rangos e identidad custodia
+    ├── state.js                   # Estado reactivo centralizado de la aplicación
+    ├── utils.js                   # Helpers DOM ($), formateo XNO, portapapeles y generación criptográfica
+    ├── smpte-clock.js             # Reloj de código de tiempo SMPTE a 24 FPS
+    ├── navigation.js              # Detección de plataforma, cambio de vistas y navegación D-Pad TV
+    ├── catalog.js                 # Filtrado y renderizado de tarjetas de celuloide
+    ├── screening.js               # Sala de proyección en vivo, <canvas> 35mm y split 60/30/10
+    ├── taquilla.js                # Monedero Nano (XNO), libro mayor y cabina de proyeccionista
+    ├── gamification.js            # Méritos de sala, faucet Nano y enlaces magnéticos
+    └── profile.js                 # Identidad PGP (Modo Sencillo vs Avanzado) y puente criptográfico 
