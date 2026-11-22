@@ -105,3 +105,4 @@
 .topup-grid { margin-bottom: 16px; }
 .ledger-heading { font-size: 0.75rem; color: var(--text-muted); border-top: 1px dashed var(--tape-border); padding-top: 10px; }
 .ledger-list { max-height: 190px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.taquilla-actions { margin-bottom: 14px; }

@@ -1,3 +1,8 @@
+/* ========================================================================
+   NANFLIX // 35MM — VISTA DE PERFIL (IDENTIDAD PGP ED25519 & MONEDERO NANO)
+   ubicacion: nanflix-pwa/components/view-perfil.js
+   ======================================================================== */
+
 export function renderPerfilView() {
     return /* html */ `
         <section id="perfilSection" hidden aria-labelledby="perfilHeading">
@@ -5,8 +10,8 @@ export function renderPerfilView() {
                 <h2 class="section-title" id="perfilHeading">
                     CREDENCIAL DE ESPECTADOR // ACCESO PGP & NANO (XNO)
                 </h2>
-                <div class="meta-tag meta-tag--burn" id="profileAuthStatusBadge">
-                    SESIÓN ACTIVA: MODO SENCILLO (CUSTODIA INICIAL)
+                <div class="meta-tag meta-tag--burn" id="profileAuthStatusBadge" aria-live="polite">
+                    SESIÓN SIN CREDENCIAL: ACTIVA MODO SENCILLO O GENERA TU BÓVEDA SOBERANA
                 </div>
             </header>
 
@@ -15,30 +20,33 @@ export function renderPerfilView() {
                 <div>
                     <div class="ticket-kicker text-burn">PASAPORTE CRIPTOGRÁFICO DE SALA</div>
                     <h3 class="hero-title hero-title--compact" id="profileDisplayAlias">
-                        ESPECTADOR_048@NANFLIX.35MM
+                        INVITADO@NANFLIX.35MM
                     </h3>
                     <p class="hero-synopsis">
                         Tu ingreso a la sala se autentica firmando un desafío único con tu llave
-                        <strong>PGP</strong> vinculada a tu talonario <strong>Nano (XNO)</strong>, sin contraseñas
-                        tradicionales ni correo electrónico obligatorio.
+                        <strong>PGP (Ed25519)</strong> vinculada a tu talonario <strong>Nano (XNO)</strong>, sin
+                        contraseñas tradicionales ni correo electrónico obligatorio.
                     </p>
                     <div class="hero-actions">
                         <button
                             type="button"
                             class="stamp-btn stamp-btn--primary tv-focusable"
-                            id="verifyPgpLoginBtn">
+                            id="verifyPgpLoginBtn"
+                            aria-label="Firmar reto criptográfico PGP y auditar acceso">
                             [✓] PROBAR ACCESO / FIRMAR RETO PGP
                         </button>
-                        <span class="meta-tag" id="lastLoginSignature">ÚLTIMA FIRMA: VERIFICADA EN LOCAL</span>
+                        <span class="meta-tag" id="lastLoginSignature" aria-live="polite">
+                            ÚLTIMA FIRMA: PENDIENTE DE VERIFICACIÓN
+                        </span>
                     </div>
                 </div>
 
                 <div class="xno-ticket xno-ticket--gold">
                     <div class="xno-ticket__body">
                         <span class="ticket-kicker">IDENTIDAD ACTIVA EN TAQUILLA</span>
-                        <strong id="profileActiveModeTitle">MODO SENCILLO</strong>
-                        <span class="ticket-kicker" id="profileActiveFingerprint">PGP: 9A3F 88C1 44E0 7B12</span>
-                        <span class="ticket-kicker" id="profileLinkStatusTag">ESTADO: PROVEÍDO POR EL TEATRO</span>
+                        <strong id="profileActiveModeTitle">SIN IDENTIDAD ASIGNADA</strong>
+                        <span class="ticket-kicker" id="profileActiveFingerprint">PGP: SIN HUELLA DIGITAL</span>
+                        <span class="ticket-kicker" id="profileLinkStatusTag">ESTADO: PENDIENTE DE ACTIVACIÓN</span>
                     </div>
                     <div class="xno-ticket__stub" aria-hidden="true">
                         <span>PGP</span>
@@ -54,12 +62,13 @@ export function renderPerfilView() {
                     class="mode-card-btn active tv-focusable"
                     id="selectSimpleModeBtn"
                     role="tab"
-                    aria-selected="true">
+                    aria-selected="true"
+                    aria-controls="simpleModePanel">
                     <span class="ticket-kicker text-burn">MODALIDAD 01 // SIN FRICCIÓN</span>
-                    <strong class="mode-card-title">MODO SENCILLO (CENTRALIZADO INICIAL)</strong>
+                    <strong class="mode-card-title">MODO SENCILLO (POOL DE TAQUILLA)</strong>
                     <span class="mode-card-desc">
-                        Identidad PGP y dirección Nano provistas automáticamente por el operador del teatro para
-                        entrar de inmediato.
+                        Solicita al pool del teatro una llave pública PGP y dirección Nano lista para entrar de
+                        inmediato.
                     </span>
                 </button>
 
@@ -68,40 +77,48 @@ export function renderPerfilView() {
                     class="mode-card-btn tv-focusable"
                     id="selectAdvancedModeBtn"
                     role="tab"
-                    aria-selected="false">
+                    aria-selected="false"
+                    aria-controls="advancedModePanel">
                     <span class="ticket-kicker text-burn">MODALIDAD 02 // AUTO-CUSTODIA TOTAL</span>
-                    <strong class="mode-card-title">MODO AVANZADO (DESCENTRALIZADO + VÍNCULO)</strong>
+                    <strong class="mode-card-title">MODO AVANZADO (ED25519 + VÍNCULO PGP)</strong>
                     <span class="mode-card-desc">
-                        Genera tu propio par de llaves PGP y semilla Nano local, y firma la vinculación con tu
-                        cuenta inicial.
+                        Genera localmente tu par OpenPGP Ed25519 y semilla Nano de 24 palabras, y firma la
+                        migración de tu cuenta.
                     </span>
                 </button>
             </div>
 
             <!-- PANEL MODALIDAD 1: MODO SENCILLO -->
-            <div class="profile-workspace" id="simpleModePanel">
+            <div
+                class="profile-workspace"
+                id="simpleModePanel"
+                role="tabpanel"
+                aria-labelledby="selectSimpleModeBtn">
                 <article class="panel-box">
                     <div class="filmstrip-code">
-                        <span>CREDENCIAL PROVEÍDA // CUSTODIA DEL TEATRO</span>
-                        <span>LISTA PARA USAR</span>
+                        <span>CREDENCIAL PROVEÍDA // POOL DE TAQUILLA</span>
+                        <span>PROVISIÓN INSTANTÁNEA</span>
                     </div>
                     <h3 class="panel-subtitle">IDENTIDAD INICIAL ASIGNADA POR EL OPERADOR</h3>
                     <p class="panel-copy">
                         Ideal para comenzar a ver películas y ganar propinas en cabina al instante. El servidor del
-                        teatro custodia temporalmente tus llaves hasta que decidas migrar al
+                        teatro custodia temporalmente estas credenciales hasta que decidas migrar al
                         <strong>Modo Avanzado</strong>.
                     </p>
 
                     <div class="credential-field-group">
                         <label class="ticket-kicker text-burn" for="simplePgpPubKey">
-                            LLAVE PÚBLICA PGP ASIGNADA (FINGERPRINT):
+                            LLAVE PÚBLICA PGP ASIGNADA:
                         </label>
                         <div class="wallet-address-row">
-                            <code id="simplePgpPubKey">pgp_custodia_9A3F88C144E07B12D901F4A8C3E2B109</code>
+                            <code id="simplePgpPubKey">
+                                Pulsa 'SOLICITAR CREDENCIAL EN TAQUILLA' para obtener tu llave pública PGP.
+                            </code>
                             <button
                                 type="button"
                                 class="stamp-btn stamp-btn--sm tv-focusable"
-                                data-copy-target="simplePgpPubKey">
+                                data-copy-target="simplePgpPubKey"
+                                aria-label="Copiar llave pública PGP asignada">
                                 COPIAR PGP
                             </button>
                         </div>
@@ -109,14 +126,15 @@ export function renderPerfilView() {
 
                     <div class="credential-field-group">
                         <label class="ticket-kicker text-burn" for="simpleNanoAddr">
-                            DIRECCIÓN NANO (XNO) INICIAL:
+                            DIRECCIÓN NANO (XNO) ASIGNADA:
                         </label>
                         <div class="wallet-address-row">
-                            <code id="simpleNanoAddr">nano_35mm89a7f4c2e1b0d9a3c5e7f1b2d4a6c8e0f9a1cine89a</code>
+                            <code id="simpleNanoAddr">Sin dirección Nano (XNO) asignada todavía.</code>
                             <button
                                 type="button"
                                 class="stamp-btn stamp-btn--sm tv-focusable"
-                                data-copy-target="simpleNanoAddr">
+                                data-copy-target="simpleNanoAddr"
+                                aria-label="Copiar dirección Nano inicial">
                                 COPIAR XNO
                             </button>
                         </div>
@@ -127,7 +145,7 @@ export function renderPerfilView() {
                             type="button"
                             class="stamp-btn stamp-btn--primary tv-focusable"
                             id="activateSimpleModeBtn">
-                            ► USAR ESTA IDENTIDAD SENCILLA PARA INGRESAR
+                            ► SOLICITAR CREDENCIAL EN TAQUILLA
                         </button>
                         <button type="button" class="stamp-btn tv-focusable" id="jumpToAdvancedBtn">
                             MIGRAR A MODO AVANZADO →
@@ -137,18 +155,23 @@ export function renderPerfilView() {
             </div>
 
             <!-- PANEL MODALIDAD 2: MODO AVANZADO (GENERACIÓN + VINCULACIÓN) -->
-            <div class="profile-workspace" id="advancedModePanel" hidden>
+            <div
+                class="profile-workspace"
+                id="advancedModePanel"
+                role="tabpanel"
+                aria-labelledby="selectAdvancedModeBtn"
+                hidden>
                 <div class="profile-advanced-grid">
-                    <!-- Paso 1: Generar o Importar PGP y Nano propios -->
+                    <!-- Paso 1: Generar PGP y Nano propios en cliente -->
                     <article class="panel-box panel-box--burn">
                         <div class="filmstrip-code">
-                            <span>PASO 01 // GENERACIÓN LOCAL</span>
+                            <span>PASO 01 // GENERACIÓN LOCAL (OPENPGP.JS + ED25519)</span>
                             <span>CERO CUSTODIA</span>
                         </div>
                         <h3 class="panel-subtitle">GENERAR TU PROPIO PGP Y BILLETERA NANO</h3>
                         <p class="panel-copy">
-                            Crea un par de llaves criptográficas PGP (Ed25519) y una dirección Nano soberana
-                            directamente en la memoria de tu dispositivo.
+                            Crea un par de llaves criptográficas OpenPGP (Ed25519) y una billetera Nano soberana
+                            (24 palabras + semilla hex) directamente en tu navegador.
                         </p>
 
                         <div class="credential-field-group">
@@ -160,18 +183,20 @@ export function renderPerfilView() {
                                 id="customAliasInput"
                                 class="film-input tv-focusable"
                                 placeholder="ej. operador_nocturno"
-                                value="operador_soberano" />
+                                value="operador_soberano"
+                                autocomplete="username" />
                         </div>
 
                         <div class="credential-field-group">
                             <label class="ticket-kicker" for="customPassphraseInput">
-                                FRASE DE PASO PGP (PARA CIFRAR LLAVE PRIVADA):
+                                FRASE DE PASO PGP (PARA CIFRAR Y FIRMAR CON LLAVE PRIVADA):
                             </label>
                             <input
                                 type="password"
                                 id="customPassphraseInput"
                                 class="film-input tv-focusable"
-                                placeholder="Mínimo 12 caracteres..." />
+                                placeholder="Mínimo 8 caracteres (recomendado 12+)..."
+                                autocomplete="new-password" />
                         </div>
 
                         <button
@@ -189,7 +214,8 @@ export function renderPerfilView() {
                                     <button
                                         type="button"
                                         class="stamp-btn stamp-btn--sm tv-focusable"
-                                        data-copy-target="advPgpPubKey">
+                                        data-copy-target="advPgpPubKey"
+                                        aria-label="Copiar nueva llave pública PGP">
                                         COPIAR
                                     </button>
                                 </div>
@@ -202,15 +228,25 @@ export function renderPerfilView() {
                                     <button
                                         type="button"
                                         class="stamp-btn stamp-btn--sm tv-focusable"
-                                        data-copy-target="advNanoAddr">
+                                        data-copy-target="advNanoAddr"
+                                        aria-label="Copiar nueva dirección Nano soberana">
                                         COPIAR
                                     </button>
                                 </div>
                             </div>
 
                             <div class="seed-warning-box">
-                                <div class="ticket-kicker text-burn">
-                                    SEMILLA SECRETA NANO (24 PALABRAS — NO COMPARTIR):
+                                <div class="wallet-address-row">
+                                    <span class="ticket-kicker text-burn">
+                                        SEMILLA SECRETA NANO (24 PALABRAS + HEX — NO COMPARTIR):
+                                    </span>
+                                    <button
+                                        type="button"
+                                        class="stamp-btn stamp-btn--sm tv-focusable"
+                                        data-copy-target="advNanoSeed"
+                                        aria-label="Copiar semilla secreta Nano para respaldo fuera de línea">
+                                        COPIAR SEMILLA
+                                    </button>
                                 </div>
                                 <code id="advNanoSeed" class="seed-words">---</code>
                             </div>
@@ -221,33 +257,41 @@ export function renderPerfilView() {
                     <article class="panel-box">
                         <div class="filmstrip-code">
                             <span>PASO 02 // PUENTE CRIPTOGRÁFICO</span>
-                            <span id="bindingStatusCode">SIN VINCULAR</span>
+                            <span id="bindingStatusCode" aria-live="polite">SIN VINCULAR</span>
                         </div>
                         <h3 class="panel-subtitle">VINCULAR IDENTIDAD CENTRALIZADA → DESCENTRALIZADA</h3>
                         <p class="panel-copy">
-                            Firma una prueba criptográfica cruzada entre tu credencial inicial provista por el
-                            teatro y tu nueva identidad PGP/Nano. Esto transfiere tu saldo y rango sin revelar tu
-                            semilla privada.
+                            Firma un certificado Cleartext con OpenPGP.js entre tu credencial inicial de Taquilla y
+                            tu nueva identidad soberana para migrar saldo y méritos sin exponer tu semilla privada.
                         </p>
 
                         <div class="binding-diagram">
                             <div class="binding-node">
-                                <span class="ticket-kicker">ORIGEN (CENTRALIZADO)</span>
-                                <strong id="bindSourceSummary">PGP:0x9A3F // nano_35mm...cine89a</strong>
+                                <span class="ticket-kicker">ORIGEN (POOL DE TAQUILLA)</span>
+                                <strong id="bindSourceSummary">SIN ORIGEN CUSTODIAL (REGISTRO DIRECTO)</strong>
                             </div>
                             <div class="binding-arrow" aria-hidden="true">
                                 ▼ FIRMA CRUZADA PGP + TRANSFERENCIA XNO ▼
                             </div>
                             <div class="binding-node binding-node--target">
-                                <span class="ticket-kicker text-burn">DESTINO (DESCENTRALIZADO)</span>
+                                <span class="ticket-kicker text-burn">DESTINO (AUTO-CUSTODIA)</span>
                                 <strong id="bindTargetSummary">GENERA TUS LLAVES EN EL PASO 01</strong>
                             </div>
                         </div>
 
                         <div class="credential-field-group" id="signatureProofBox" hidden>
-                            <span class="ticket-kicker text-burn">
-                                CERTIFICADO DE VINCULACIÓN FIRMADO (PGP ARMORED):
-                            </span>
+                            <div class="wallet-address-row">
+                                <span class="ticket-kicker text-burn">
+                                    CERTIFICADO DE VINCULACIÓN FIRMADO (PGP ARMORED):
+                                </span>
+                                <button
+                                    type="button"
+                                    class="stamp-btn stamp-btn--sm tv-focusable"
+                                    data-copy-target="pgpBindingCertificate"
+                                    aria-label="Copiar certificado PGP firmado">
+                                    COPIAR FIRMA
+                                </button>
+                            </div>
                             <pre class="pgp-signature-block" id="pgpBindingCertificate"></pre>
                         </div>
 
@@ -285,9 +329,9 @@ export function renderPerfilView() {
                     <div class="security-rule">
                         <strong class="text-burn">[02] USA UNA FRASE DE PASO FUERTE</strong>
                         <p>
-                            Protege tu llave privada PGP con una frase de paso de al menos 4 palabras aleatorias. Si
-                            alguien accede a tu navegador o dispositivo Android, no podrá firmar ingresos ni
-                            autorizar retiros sin ella.
+                            Protege tu llave privada PGP con una frase de paso de al menos 8 caracteres o 4 palabras
+                            aleatorias. Si alguien accede a tu navegador o dispositivo Android, no podrá firmar
+                            ingresos ni autorizar retiros sin ella.
                         </p>
                     </div>
 

@@ -15,10 +15,16 @@ import {
   randomHex,
   deriveRealNanoWallet,
   isValidNanoAddress,
-  formatXno
+  formatXno,
+  copyToClipboard
 } from "./utils.js";
 import { switchView } from "./navigation.js";
-import { addLedgerEntry, updateBalancesUI, renderLedger } from "./taquilla.js";
+import {
+  addLedgerEntry,
+  updateBalancesUI,
+  renderLedger,
+  refreshBoothTelemetryUI
+} from "./taquilla.js";
 import { renderGamification } from "./gamification.js";
 import {
   apiGetProfile,
@@ -78,6 +84,7 @@ function refreshAllViewsFromSession() {
   updateBalancesUI();
   renderLedger();
   renderGamification();
+  refreshBoothTelemetryUI?.();
 }
 
 /**
@@ -363,10 +370,11 @@ export async function bindCentralizedToDecentralized() {
     idState.activeNanoAddress = sov.nanoAddress;
 
     saveSessionToStorage();
-    syncIdentityUI();
+    refreshAllViewsFromSession();
 
     // 3. Sincronización con Google Sheets
     const res = await apiMigrateIdentity({
+      userId: idState.userId,
       fromNanoAddress: originNano,
       fromPgpFingerprint: originPgp,
       toNanoAddress: sov.nanoAddress,
@@ -402,19 +410,26 @@ export async function bindCentralizedToDecentralized() {
 }
 
 /**
- * Verificación de reto PGP real (firma con llave privada si está en Modo Avanzado).
+ * Verificación de reto PGP real (firma con llave privada en Modo Avanzado,
+ * o verificación de credencial de pool en Modo Sencillo).
  */
 export async function verifyPgpChallengeLogin() {
+  const idState = state.identity;
+  if (!isValidNanoAddress(idState.activeNanoAddress)) {
+    alert("Activa primero una credencial en Modo Sencillo o genera tu bóveda soberana en Modo Avanzado.");
+    return;
+  }
+
   const btn = $("verifyPgpLoginBtn");
   if (btn?.disabled) return;
   if (btn) btn.disabled = true;
 
   try {
-    const idState = state.identity;
     const challenge = `NANFLIX-AUTH-${randomHex(16)}-${Date.now()}`;
     let signedChallenge = "";
+    const isAdvSigned = Boolean(idState.mode === "advanced" && idState.sovereign?.pgpPrivateKey);
 
-    if (idState.mode === "advanced" && idState.sovereign?.pgpPrivateKey) {
+    if (isAdvSigned) {
       const passphrase = $("customPassphraseInput")?.value.trim() || "";
       if (passphrase.length < 8) {
         promptForPassphrase("Ingresa tu frase de paso PGP para firmar el reto criptográfico.");
@@ -428,9 +443,10 @@ export async function verifyPgpChallengeLogin() {
     }
 
     const nowStr = new Date().toLocaleTimeString("es-ES", { hour12: false });
+    const sigTag = isAdvSigned ? "FIRMA ED25519 VERIFICADA" : "CREDENCIAL POOL VERIFICADA";
     setText(
       "lastLoginSignature",
-      `FIRMA PGP VERIFICADA [${nowStr}] // ${idState.activePgpShort} (${challenge.slice(0, 21)})`
+      `${sigTag} [${nowStr}] // ${idState.activePgpShort} (${challenge.slice(0, 21)})`
     );
 
     const res = await apiVerifyPgpLogin({
@@ -446,7 +462,7 @@ export async function verifyPgpChallengeLogin() {
       refreshAllViewsFromSession();
       console.info("[NANFLIX PGP] ★ Reto PGP auditado y confirmado en Google Sheets.");
     } else {
-      addLedgerEntry(`ACCESO VERIFICADO CON FIRMA PGP (${idState.activePgpShort})`, "AUTH OK", "in");
+      addLedgerEntry(`ACCESO VERIFICADO (${idState.activePgpShort})`, "AUTH OK", "in");
       saveSessionToStorage();
     }
   } catch (err) {
@@ -497,7 +513,7 @@ export function syncIdentityUI() {
     "topbarIdentityMode",
     !isProvisioned ? "[SIN CREDENCIAL]" : (isAdvanced ? "[AVANZADO]" : "[SENCILLO]")
   );
-  setText("topbarPgpShort", `PGP:${idState.activePgpShort || "SIN PGP"}`);
+  setText("topbarPgpShort", `PGP:${idState.activePgpShort || "----"}`);
   setText(
     "sidebarProfileBadge",
     !isProvisioned ? "INVITADO" : (isAdvanced ? "SOBERANO" : "CUSTODIA")
@@ -551,12 +567,19 @@ export function syncIdentityUI() {
   // Bóveda soberana y certificado de vinculación
   syncSovereignVaultUI(idState);
 
-  // Modal de Taquilla
+  // Modal de Taquilla y Vista de Gamificación (Faucet)
   setText(
     "modalWalletAddressLabel",
     isProvisioned ? `DIRECCIÓN: ${shortNano} // SIN COMISIONES` : "DIRECCIÓN: SIN BILLETERA ACTIVA"
   );
-  setText("userNanoAddress", idState.activeNanoAddress || "Activa tu identidad en Perfil");
+  setText(
+    "userNanoAddress",
+    isProvisioned ? idState.activeNanoAddress : "SIN CREDENCIAL ACTIVA // GENERA EN [07] PERFIL"
+  );
+  const copyFaucetBtn = $("copyFaucetNanoBtn");
+  if (copyFaucetBtn) {
+    copyFaucetBtn.disabled = !isProvisioned;
+  }
 }
 
 export function bindProfileEvents() {
@@ -571,4 +594,25 @@ export function bindProfileEvents() {
   $("generateSovereignKeysBtn")?.addEventListener("click", generateSovereignIdentity);
   $("bindIdentitiesBtn")?.addEventListener("click", bindCentralizedToDecentralized);
   $("verifyPgpLoginBtn")?.addEventListener("click", verifyPgpChallengeLogin);
+
+  // Copiado rápido para nodos de llaves, direcciones y certificados en Perfil
+  document.addEventListener("click", async e => {
+    const copyTrigger = e.target.closest("[data-copy-target]");
+    if (!copyTrigger) return;
+
+    const targetEl = $(copyTrigger.dataset.copyTarget);
+    const rawValue = targetEl?.textContent?.trim() || "";
+    if (!rawValue) return;
+
+    try {
+      await copyToClipboard(rawValue);
+      const prevText = copyTrigger.textContent;
+      copyTrigger.textContent = "✔ COPIADO";
+      setTimeout(() => {
+        copyTrigger.textContent = prevText;
+      }, 1500);
+    } catch (err) {
+      console.warn("[NANFLIX PROFILE] No se pudo copiar al portapapeles:", err);
+    }
+  });
 }

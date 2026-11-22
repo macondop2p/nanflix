@@ -416,20 +416,126 @@ export function closeTaquilla() {
 }
 
 /* ------------------------------------------------------------------------
-   4. CABINA DE PROYECCIONISTA P2P (SEEDING REAL WEBTORRENT)
+   4. CABINA DE PROYECCIONISTA P2P (SEEDING REAL WEBTORRENT & TELEMETRÍA CHK)
    ------------------------------------------------------------------------ */
 
-export function toggleBooth(forceState) {
-  state.boothActive = typeof forceState === "boolean" ? forceState : !state.boothActive;
+const WIRE_CHUNK_BYTES_BOOTH = 16384; // 16 KB = 1 CHK
+
+function getLiveBoothSwarmMetrics() {
+  const client = window.nanflixTorrentClient;
+  const torrents = Array.isArray(client?.torrents) ? client.torrents : [];
+
+  let activeTorrents = 0;
+  let totalPeers = 0;
+  let totalUploadedBytes = 0;
+  let uploadSpeedBytes = 0;
+  let downloadSpeedBytes = 0;
+
+  for (const t of torrents) {
+    if (!t || t.destroyed) continue;
+    activeTorrents += 1;
+    totalPeers += Number(t.numPeers || 0);
+    totalUploadedBytes += Number(t.uploaded || 0);
+    uploadSpeedBytes += Number(t.uploadSpeed || 0);
+    downloadSpeedBytes += Number(t.downloadSpeed || 0);
+  }
+
+  return {
+    activeTorrents,
+    totalPeers,
+    uploadedChunks16KB: Math.floor(totalUploadedBytes / WIRE_CHUNK_BYTES_BOOTH),
+    uploadSpeedKB: (uploadSpeedBytes / 1024).toFixed(1),
+    downloadSpeedKB: (downloadSpeedBytes / 1024).toFixed(1)
+  };
+}
+
+export function refreshBoothTelemetryUI() {
+  const active = Boolean(state.boothActive);
+  const addr = state.identity?.activeNanoAddress || "";
+  const hasValidWallet = Boolean(state.identity?.provisioned && isValidNanoAddress(addr));
 
   const badgeEl = $("sidebarBoothBadge");
   const statusEl = $("boothStateText");
+  const mainBtn = $("mainToggleBoothBtn");
+  const cabinaBadge = $("cabinaStatusBadge");
+  const walletNotice = $("cabinaWalletNotice");
+  const dockRoomEl = $("dockRoomStatus");
 
-  if (badgeEl) badgeEl.textContent = state.boothActive ? "ON" : "OFF";
-  if (statusEl) statusEl.textContent = state.boothActive ? "PROYECTANDO P2P" : "EN ESPERA";
+  if (badgeEl) badgeEl.textContent = active ? "ON" : "OFF";
+  if (statusEl) statusEl.textContent = active ? "PROYECTANDO P2P" : "EN ESPERA";
 
-  // Sincronizar estado de siembra directamente con webtorrent/torrent-control.js
+  if (mainBtn) {
+    mainBtn.textContent = active ? "APAGAR PROYECTOR" : "ENCENDER PROYECTOR";
+    mainBtn.setAttribute("aria-pressed", String(active));
+  }
+
+  if (cabinaBadge) {
+    cabinaBadge.textContent = active ? "ESTADO: PROYECTANDO P2P" : "ESTADO: EN ESPERA";
+  }
+
+  if (dockRoomEl) {
+    dockRoomEl.textContent = active ? "● CABINA EN VIVO (SEED)" : "● SALA ABIERTA";
+  }
+
+  if (walletNotice) {
+    if (hasValidWallet) {
+      const shortAddr = `${addr.slice(0, 12)}...${addr.slice(-6)}`;
+      walletNotice.textContent = active
+        ? `DESTINO DE COBRO BEP-10 ACTIVO: ${shortAddr} (LIQUIDACIÓN AUTOMÁTICA POR CHUNK)`
+        : `DESTINO DE COBRO LISTO: ${shortAddr} — ENCIENDE EL PROYECTOR PARA SEMBRAR.`;
+    } else {
+      walletNotice.textContent =
+        "DESTINO DE COBRO BEP-10: ACTIVA TU DIRECCIÓN NANO EN [07] PERFIL PARA RECIBIR XNO.";
+    }
+  }
+
+  const metrics = getLiveBoothSwarmMetrics();
+  const seededEl = $("cabinaSeededReels");
+  const peersEl = $("cabinaConnectedPeers");
+  const chunksEl = $("cabinaUploadedChunks");
+  const speedEl = $("cabinaUploadSpeed");
+  const dockAudienceEl = $("dockSwarmAudience");
+  const dockQualityEl = $("dockStreamQuality");
+
+  if (seededEl) {
+    seededEl.textContent = active ? `${metrics.activeTorrents} ROLLOS` : `0 / ${metrics.activeTorrents}`;
+  }
+  if (peersEl) {
+    peersEl.textContent = `${metrics.totalPeers} PARES`;
+  }
+  if (chunksEl) {
+    chunksEl.textContent = `${metrics.uploadedChunks16KB.toLocaleString("es-ES")} CHK`;
+  }
+  if (speedEl) {
+    speedEl.textContent = `${metrics.uploadSpeedKB} KB/s`;
+  }
+  if (dockAudienceEl) {
+    dockAudienceEl.textContent = `${metrics.totalPeers} PARES · ${metrics.activeTorrents} ROLLOS ACTIVOS`;
+  }
+  if (dockQualityEl) {
+    dockQualityEl.textContent =
+      metrics.totalPeers > 0
+        ? `↓ ${metrics.downloadSpeedKB} KB/s · ↑ ${metrics.uploadSpeedKB} KB/s`
+        : "24 FPS · WEBRTC LISTO";
+  }
+}
+
+export function toggleBooth(forceState) {
+  const nextState = typeof forceState === "boolean" ? forceState : !state.boothActive;
+
+  if (nextState) {
+    const addr = state.identity?.activeNanoAddress;
+    if (!state.identity?.provisioned || !isValidNanoAddress(addr)) {
+      alert("Activa primero tu credencial y dirección Nano (XNO) en [07] PERFIL para recibir pagos en cabina.");
+      return false;
+    }
+  }
+
+  state.boothActive = nextState;
   setBoothSeedingState(state.boothActive);
+  refreshBoothTelemetryUI();
+  saveSessionToStorage();
+  return state.boothActive;
 }
 
 /**
@@ -443,6 +549,7 @@ export function recordVerifiedBoothPayout(amountXno, peerNanoAddress = "", txHas
   state.boothEarned = roundXno(state.boothEarned + earned, 6);
   state.balance = roundXno(state.balance + earned, 6);
   updateBalancesUI();
+  refreshBoothTelemetryUI();
 
   const peerShort = peerNanoAddress ? `${peerNanoAddress.slice(0, 9)}...` : "PEER P2P";
   const servedChunks = xnoToChk(earned).toLocaleString("es-ES");
@@ -460,9 +567,12 @@ export function initBoothTicker() {
     clearInterval(boothMonitorId);
   }
 
-  // Mientras la cabina está activa sembrando, consulta la red Nano cada 30s
-  // para detectar y embolsar micropagos reales entrantes de espectadores.
+  refreshBoothTelemetryUI();
+
+  // Mientras la cabina está activa sembrando, actualiza telemetría P2P cada ciclo
+  // y consulta la red Nano cada 30s para embolsar micropagos reales entrantes.
   boothMonitorId = setInterval(() => {
+    refreshBoothTelemetryUI();
     if (!state.boothActive) return;
 
     boothTicksSinceSync += 1;
@@ -509,5 +619,7 @@ export function bindTaquillaEvents() {
 window.NanflixTaquilla = Object.freeze({
   syncOnChainNanoBalance,
   recordVerifiedBoothPayout,
+  toggleBooth,
+  refreshBoothTelemetryUI,
   callNanoRpc
 });

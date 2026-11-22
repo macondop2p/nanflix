@@ -16,17 +16,8 @@ import {
   renderChkIconSvg
 } from "./utils.js";
 import { getFilmById } from "./catalog.js";
-import {
-  updateBalancesUI,
-  addLedgerEntry,
-  openTaquilla,
-  syncOnChainNanoBalance
-} from "./taquilla.js";
-import {
-  streamFilmToVideoElement,
-  PRICE_PER_PIECE,
-  WIRE_CHUNK_BYTES
-} from "../webtorrent/torrent-control.js";
+import { updateBalancesUI, addLedgerEntry, openTaquilla, syncOnChainNanoBalance } from "./taquilla.js";
+import { streamFilmToVideoElement, PRICE_PER_PIECE, WIRE_CHUNK_BYTES } from "../webtorrent/torrent-control.js";
 import { NanFlixP2PLog } from "../webtorrent/console-logs.js";
 
 const MIN_PAYOUT_UNIT_XNO = 0.000001;
@@ -133,23 +124,18 @@ function handleP2PChunkTransfer(event) {
   if (piecesDelta <= 0) return;
 
   if (detail.direction === "upload") {
-    liveSwarmStats.uploadedPieces16KB = Math.round(
-      (liveSwarmStats.uploadedPieces16KB || 0) + piecesDelta
-    );
+    liveSwarmStats.uploadedPieces16KB = Math.round((liveSwarmStats.uploadedPieces16KB || 0) + piecesDelta);
     syncReelAnimationWithChunks();
     return;
   }
 
   if (detail.direction !== "download") return;
 
-  liveSwarmStats.downloadedPieces16KB = Math.round(
-    (liveSwarmStats.downloadedPieces16KB || 0) + piecesDelta
-  );
+  liveSwarmStats.downloadedPieces16KB = Math.round((liveSwarmStats.downloadedPieces16KB || 0) + piecesDelta);
 
   // Tarifa por bloque de 16 KB firmada en el catálogo o tarifa base (1 CHK = 1e-10 XNO)
-  const ratePerChunk = Number(film.pricePerChunkXno) > 0
-    ? Number(film.pricePerChunkXno)
-    : PRICE_PER_PIECE || CHK_CONFIG.xnoPerChk;
+  const ratePerChunk =
+    Number(film.pricePerChunkXno) > 0 ? Number(film.pricePerChunkXno) : PRICE_PER_PIECE || CHK_CONFIG.xnoPerChk;
 
   let chunkCostXno = roundExactXno(piecesDelta * ratePerChunk, 10);
 
@@ -169,7 +155,9 @@ function handleP2PChunkTransfer(event) {
   // Verificar saldo disponible antes de descontar el bloque descargado
   if (state.balance < chunkCostXno) {
     closeScreening();
-    alert("Tu talonario de taquilla llegó a 0 CHK (0.0000 Ӿ). Envía XNO a tu dirección de Taquilla para continuar descargando piezas.");
+    alert(
+      "Tu talonario de taquilla llegó a 0 CHK (0.0000 Ӿ). Envía XNO a tu dirección de Taquilla para continuar descargando piezas."
+    );
     openTaquilla();
     return;
   }
@@ -309,13 +297,13 @@ async function attachWebTorrentStream(film) {
     activeStreamController = await streamFilmToVideoElement({
       magnetURI: film.magnetURI,
       videoElement: videoEl,
-      onReady: torrent => {
+      onReady: (torrent) => {
         if (torrent?.infoHash) {
           activeTorrentInfoHash = String(torrent.infoHash).toLowerCase();
         }
         ensureVideoPlayback(videoEl);
       },
-      onStats: stats => {
+      onStats: (stats) => {
         liveSwarmStats = { ...liveSwarmStats, ...stats };
         updateLiveRoomTelemetry(film);
         syncReelAnimationWithChunks();
@@ -323,7 +311,7 @@ async function attachWebTorrentStream(film) {
       onPeerWallet: ({ wallet }) => {
         NanFlixP2PLog.info(`Proyeccionista enlazado a la sala: ${wallet.slice(0, 14)}...`);
       },
-      onError: err => {
+      onError: (err) => {
         lastStreamError = err?.message || "Error de decodificación en reproductor.";
         markVideoAsBuffering({ immediate: true });
       }
@@ -385,7 +373,10 @@ function updateLiveRoomTelemetry(film) {
 
   const audienceEl = $("playerAudience");
   const projEl = $("playerProjectionists");
-
+  const chunksEl = $("playerChunksStats");
+  if (chunksEl) {
+    chunksEl.textContent = `↓${liveSwarmStats.downloadedPieces16KB || 0} / ↑${liveSwarmStats.uploadedPieces16KB || 0} CHK`;
+  }
   if (audienceEl) {
     audienceEl.textContent = film.audience + 1 + livePeers;
   }
@@ -396,7 +387,7 @@ function updateLiveRoomTelemetry(film) {
 
 function getConnectedBoothPeerWallets() {
   const fromController = activeStreamController?.getPeerWallets?.() || liveSwarmStats.peerWallets || [];
-  return Array.from(new Set(fromController.filter(addr => isValidNanoAddress(addr))));
+  return Array.from(new Set(fromController.filter((addr) => isValidNanoAddress(addr))));
 }
 
 /* ------------------------------------------------------------------------
@@ -465,11 +456,7 @@ async function settleAccumulatedMicroPayout(film, { forceFinal = false } = {}) {
     const settledChkLabel = formatChkWithXno(amountToSettle, { compactChk: true });
     const totalSessionChkLabel = formatChkWithXno(exactSessionSpentXno || state.sessionSpent, { compactChk: true });
 
-    if (
-      state.identity.mode === "advanced" &&
-      seed &&
-      typeof window.NanflixWallet?.sendBatchPayout === "function"
-    ) {
+    if (state.identity.mode === "advanced" && seed && typeof window.NanflixWallet?.sendBatchPayout === "function") {
       const txHashes = await window.NanflixWallet.sendBatchPayout({
         seed,
         fromAddress: senderAddr,
@@ -523,20 +510,15 @@ export function openScreening(filmId) {
     return;
   }
 
-  const effectivePieceRate = Number(film.pricePerChunkXno) > 0
-    ? Number(film.pricePerChunkXno)
-    : PRICE_PER_PIECE || CHK_CONFIG.xnoPerChk;
+  const effectivePieceRate =
+    Number(film.pricePerChunkXno) > 0 ? Number(film.pricePerChunkXno) : PRICE_PER_PIECE || CHK_CONFIG.xnoPerChk;
 
-  const filmExactCost = Number(film.exactTotalXno) > 0
-    ? Number(film.exactTotalXno)
-    : Number(film.visibleTotalXno) || 0;
+  const filmExactCost = Number(film.exactTotalXno) > 0 ? Number(film.exactTotalXno) : Number(film.visibleTotalXno) || 0;
 
-  const requiredEntryXno = effectivePieceRate > 0
-    ? Math.min(
-        NANO_CONFIG.minBalanceToPlayXno,
-        Math.max(MIN_PAYOUT_UNIT_XNO, filmExactCost)
-      )
-    : 0;
+  const requiredEntryXno =
+    effectivePieceRate > 0
+      ? Math.min(NANO_CONFIG.minBalanceToPlayXno, Math.max(MIN_PAYOUT_UNIT_XNO, filmExactCost))
+      : 0;
 
   if (requiredEntryXno > 0 && state.balance < requiredEntryXno) {
     alert(
@@ -565,15 +547,14 @@ export function openScreening(filmId) {
   unsettledSpentXno = 0;
 
   const visibleRateXno = Number(film.ratePerMin || 0);
-  const ratePerMinChk = Number(film.chkPerMin) > 0
-    ? Number(film.chkPerMin)
-    : xnoToChk(visibleRateXno);
+  const ratePerMinChk = Number(film.chkPerMin) > 0 ? Number(film.chkPerMin) : xnoToChk(visibleRateXno);
 
   const titleEl = $("playerTitle");
   if (titleEl) {
-    titleEl.textContent = visibleRateXno > 0
-      ? `${film.title} (${formatChk(ratePerMinChk, { compact: true })}/MIN · ${formatXno(visibleRateXno)}/MIN)`
-      : film.title;
+    titleEl.textContent =
+      visibleRateXno > 0
+        ? `${film.title} (${formatChk(ratePerMinChk, { compact: true })}/MIN · ${formatXno(visibleRateXno)}/MIN)`
+        : film.title;
   }
 
   if ($("playerAudience")) $("playerAudience").textContent = film.audience + 1;
@@ -590,9 +571,7 @@ export function openScreening(filmId) {
 
   const reelBar = $("reelFramesBar");
   if (reelBar) {
-    reelBar.innerHTML = Array.from({ length: 24 }, () =>
-      `<div class="reel-frame"></div>`
-    ).join("");
+    reelBar.innerHTML = Array.from({ length: 24 }, () => `<div class="reel-frame"></div>`).join("");
   }
 
   attachWebTorrentStream(film);
@@ -743,7 +722,7 @@ export function bindScreeningEvents() {
 
   $("closePlayerBtn")?.addEventListener("click", closeScreening);
 
-  document.addEventListener("click", e => {
+  document.addEventListener("click", (e) => {
     const screenTrigger = e.target.closest("[data-screen-id]");
     if (screenTrigger) {
       openScreening(screenTrigger.dataset.screenId);
