@@ -1,9 +1,10 @@
 /* ========================================================================
-   NANFLIX // 35MM — UTILIDADES DOM, FORMATO XNO Y CRIPTOGRAFÍA CLIENTE
+   NANFLIX // 35MM — UTILIDADES DOM, FORMATO XNO/CHK Y CRIPTOGRAFÍA CLIENTE
    ubicacion: nanflix-pwa/js/utils.js(NO BORRAR)
    ======================================================================== */
 
-import { NANO_CONFIG } from "./constants.js";
+import { NANO_CONFIG, CHK_CONFIG } from "./constants.js";
+
 // Guardia global de compatibilidad: evita "Invalid seed length (64 bytes)"
 // si cualquier módulo pasa una semilla legacy de 64 hex a wallet.fromSeed / wallet.accounts
 (function patchNanocurrencyWebLegacyGuard() {
@@ -41,26 +42,96 @@ import { NANO_CONFIG } from "./constants.js";
 const NANO_ADDRESS_REGEX = /^nano_[13][13456789abcdefghijkmnopqrstuwxyz]{59}$/;
 const HEX_64_REGEX = /^[0-9a-fA-F]{64}$/;
 const HEX_128_REGEX = /^[0-9a-fA-F]{128}$/;
+
 const RAW_PER_XNO = 10n ** 30n;
+const RAW_PER_CHK = CHK_CONFIG?.rawPerChk || 10n ** 20n;
+const CHKS_PER_XNO = CHK_CONFIG?.chksPerXno || 10_000_000_000;
+
+let chkGradientSeq = 0;
 
 /* ------------------------------------------------------------------------
-   1. HELPERS DOM Y FORMATEO DE INTERFAZ
+   1. HELPERS DOM, ISOTIPO SVG Y FORMATEO DE INTERFAZ (XNO & CHK)
    ------------------------------------------------------------------------ */
 
 export const $ = id => document.getElementById(id);
 
 export const pad2 = num => String(num).padStart(2, "0");
 
+/**
+ * Renderiza el isotipo oficial de CHK (doble flecha en C + rombo central cian/esmeralda).
+ */
+export function renderChkIconSvg(size = 14) {
+  chkGradientSeq += 1;
+  const uid = `chkGrad_${size}_${chkGradientSeq}`;
+  const cyan = CHK_CONFIG?.brandColors?.cyan || "#00F0FF";
+  const emerald = CHK_CONFIG?.brandColors?.emerald || "#00E676";
+
+  return `
+    <svg class="chk-icon" width="${size}" height="${size}" viewBox="0 0 100 100" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="${uid}" x1="15%" y1="50%" x2="85%" y2="50%">
+          <stop offset="0%" stop-color="${cyan}"/>
+          <stop offset="100%" stop-color="${emerald}"/>
+        </linearGradient>
+      </defs>
+      <polygon points="48,34 64,50 48,66 32,50" fill="url(#${uid})"/>
+      <path d="M62 12 L84 30 L62 48 L62 37 L44 37 L27 50 L44 63 L62 63 L62 52 L84 70 L62 88 L62 76 L39 76 L13 50 L39 24 L62 24 Z" fill="url(#${uid})"/>
+    </svg>
+  `.trim();
+}
+
+export function xnoToChk(xnoAmount) {
+  const num = Number(xnoAmount);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.round(num * CHKS_PER_XNO);
+}
+
+export function chkToXno(chkAmount, decimals = 10) {
+  const num = Number(chkAmount);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Number((num / CHKS_PER_XNO).toFixed(decimals));
+}
+
+export function formatChk(chkAmount, { compact = false, withIcon = false } = {}) {
+  const num = Number(chkAmount);
+  const safe = Number.isFinite(num) ? Math.round(num) : 0;
+  let formatted;
+
+  if (compact && Math.abs(safe) >= 1_000_000_000) {
+    formatted = `${(safe / 1_000_000_000).toFixed(2)}B`;
+  } else if (compact && Math.abs(safe) >= 1_000_000) {
+    formatted = `${(safe / 1_000_000).toFixed(2)}M`;
+  } else if (compact && Math.abs(safe) >= 10_000) {
+    formatted = `${(safe / 1_000).toFixed(1)}K`;
+  } else {
+    formatted = safe.toLocaleString("es-ES");
+  }
+
+  const icon = withIcon ? `${renderChkIconSvg(13)} ` : "";
+  return `${icon}${formatted} ${CHK_CONFIG?.symbol || "CHK"}`;
+}
+
 export function formatXno(amount, decimals = 4) {
   const num = Number(amount);
+  const symbol = NANO_CONFIG?.symbol || "Ӿ";
   if (!Number.isFinite(num) || num <= 0) {
-    return `${(0).toFixed(decimals)} Ӿ`;
+    return `${(0).toFixed(decimals)} ${symbol}`;
   }
   if (num < 0.0001) {
-    return `${num.toFixed(6)} Ӿ`;
+    return `${num.toFixed(6)} ${symbol}`;
   }
-  return `${num.toFixed(decimals)} Ӿ`;
+  return `${num.toFixed(decimals)} ${symbol}`;
 }
+
+/**
+ * Formatea un monto XNO junto con su equivalente estético en CHK.
+ * Ej: "1.00M CHK (0.0001 Ӿ)"
+ */
+export function formatChkWithXno(xnoAmount, { compactChk = true, xnoDecimals = 4 } = {}) {
+  const chks = xnoToChk(xnoAmount);
+  return `${formatChk(chks, { compact: compactChk })} (${formatXno(xnoAmount, xnoDecimals)})`;
+}
+
 export function isValidNanoAddress(addr) {
   if (typeof addr !== "string" || !NANO_ADDRESS_REGEX.test(addr)) return false;
 
@@ -81,7 +152,7 @@ export function shortenNano(addr) {
 }
 
 /* ------------------------------------------------------------------------
-   2. CONVERSIÓN EXACTA XNO ↔ RAW (BIGINT 10^30 PARA RPC NANO)
+   2. CONVERSIÓN EXACTA XNO / CHK ↔ RAW (BIGINT 10^30 / 10^20 PARA RPC NANO)
    ------------------------------------------------------------------------ */
 
 export function xnoToRaw(xnoAmount) {
@@ -103,6 +174,17 @@ export function rawToXno(rawAmount, decimals = 6) {
   const remainder = raw % RAW_PER_XNO;
   const fracStr = remainder.toString().padStart(30, "0").slice(0, decimals);
   return Number(`${whole.toString()}.${fracStr}`);
+}
+
+export function chkToRaw(chkAmount) {
+  const wholeChks = BigInt(Math.max(0, Math.round(Number(chkAmount) || 0)));
+  return (wholeChks * RAW_PER_CHK).toString();
+}
+
+export function rawToChk(rawAmount) {
+  const cleaned = String(rawAmount ?? "0").trim();
+  if (!/^\d+$/.test(cleaned)) return 0;
+  return Number(BigInt(cleaned) / RAW_PER_CHK);
 }
 
 /* ------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 /* ========================================================================
-   NANFLIX // 35MM — ORQUESTADOR DE CONSOLA ADMINISTRATIVA
+   NANFLIX // 35MM — ORQUESTADOR DE CONSOLA ADMINISTRATIVA (XNO + CHK)
    ubicacion: nanflix-admin/app.js(NO BORRAR)
    ======================================================================== */
 
@@ -17,19 +17,20 @@ const $ = id => document.getElementById(id);
 const SETTINGS_STORAGE_KEY = "nanflix_admin_network_settings_v1";
 const SESSION_SECRETS_KEY = "nanflix_admin_session_secrets_v1";
 const WIRE_CHUNK_BYTES = ADMIN_CONFIG.dedicatedNode?.wireChunkBytes || 16384; // 16 KB estándar Wire
+const XNO_PER_CHK = 0.0000000001; // 1 CHK = 1e-10 XNO (10^20 raw)
 
 let currentSignedArtifact = null;
 let activeCatalogTorrentMagnet = "";
 let jsonSyncDebounceTimer = null;
 
 /* ------------------------------------------------------------------------
-   1. ESTADO DE CONFIGURACIÓN DINÁMICA (PGP · NANO · SHEETS · TRACKERS)
+   1. ESTADO DE CONFIGURACIÓN DINÁMICA (PGP · NANO XNO/CHK · SHEETS · TRACKERS)
    ------------------------------------------------------------------------ */
 
 function getDefaultRuntimeSettings() {
   return {
     theaterWallet: ADMIN_CONFIG.theaterWallet || "",
-    pricePerChunkXno: Number(ADMIN_CONFIG.dedicatedNode?.pricePerPieceXno) || 0.0000000001,
+    pricePerChunkXno: Number(ADMIN_CONFIG.dedicatedNode?.pricePerPieceXno) || XNO_PER_CHK,
     nanoRpcUrl: ADMIN_CONFIG.dedicatedNode?.nanoRpcUrl || "http://127.0.0.1:7076",
     dedicatedTracker: ADMIN_CONFIG.dedicatedNode?.trackerWsUrl || "ws://localhost:8000",
     dedicatedSeederApi: ADMIN_CONFIG.dedicatedNode?.seederHttpUrl || "http://127.0.0.1:9000/api",
@@ -90,6 +91,26 @@ function roundVisibleXno(value, decimals = 4) {
 function exactSettlementXno(value, decimals = 10) {
   const num = Number(value);
   return Number.isFinite(num) ? Number(num.toFixed(decimals)) : 0;
+}
+
+function xnoToChk(xnoAmount) {
+  const num = Number(xnoAmount);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.round(num / XNO_PER_CHK);
+}
+
+function formatChk(chkAmount, compact = false) {
+  const safe = Math.round(Number(chkAmount) || 0);
+  if (compact && Math.abs(safe) >= 1_000_000_000) {
+    return `${(safe / 1_000_000_000).toFixed(2)}B CHK`;
+  }
+  if (compact && Math.abs(safe) >= 1_000_000) {
+    return `${(safe / 1_000_000).toFixed(2)}M CHK`;
+  }
+  if (compact && Math.abs(safe) >= 10_000) {
+    return `${(safe / 1_000).toFixed(1)}K CHK`;
+  }
+  return `${safe.toLocaleString("es-ES")} CHK`;
 }
 
 function isValidNanoAddress(addr) {
@@ -160,7 +181,7 @@ function setPipelineStep(activeStepId, message, { show = true, isError = false }
 }
 
 /* ------------------------------------------------------------------------
-   3. TARIFA NODO DEDICADO E INSPECCIÓN DE CHUNKS (16 KB)
+   3. TARIFA NODO DEDICADO E INSPECCIÓN DE CHUNKS (16 KB → CHK / XNO)
    ------------------------------------------------------------------------ */
 
 async function syncDedicatedNodeChunkRate() {
@@ -179,14 +200,17 @@ async function syncDedicatedNodeChunkRate() {
       if (Number.isFinite(remoteRate) && remoteRate > 0) {
         runtimeSettings.pricePerChunkXno = remoteRate;
         if ($("pricePerChunkInput")) $("pricePerChunkInput").value = remoteRate;
-        logAdmin(`Tarifa sincronizada desde Nodo Dedicado: ${remoteRate} XNO / chunk (16 KB).`);
+        const chkPerChunk = xnoToChk(remoteRate);
+        logAdmin(
+          `Tarifa sincronizada desde Nodo Dedicado: ${chkPerChunk} CHK (${remoteRate} XNO) / chunk de 16 KB.`
+        );
       }
     }
   } catch (_) {
     // Nodo dedicado local opcional: usa tarifa configurada en pestaña 2
   }
 
-  return Number(runtimeSettings.pricePerChunkXno) || 0.0000000001;
+  return Number(runtimeSettings.pricePerChunkXno) || XNO_PER_CHK;
 }
 
 function parseDurationMinutes(durationStr) {
@@ -206,17 +230,25 @@ function computeChunkPricingMetrics({ totalBytes, durationMinutes, pricePerChunk
   const safeMinutes = Math.max(1, Number(durationMinutes) || 90);
   const ratePerChunk = Number(pricePerChunkXno) > 0
     ? Number(pricePerChunkXno)
-    : Number(runtimeSettings.pricePerChunkXno) || 0.0000000001;
+    : Number(runtimeSettings.pricePerChunkXno) || XNO_PER_CHK;
 
   const totalChunks16KB = Math.ceil(safeBytes / WIRE_CHUNK_BYTES);
   const exactTotalXno = exactSettlementXno(totalChunks16KB * ratePerChunk, 10);
   const exactRatePerMinXno = exactSettlementXno(exactTotalXno / safeMinutes, 10);
+
+  // Equivalente estético en CHK (1 chunk = 1 CHK cuando ratePerChunk === 0.0000000001 XNO)
+  const chkPerChunk = xnoToChk(ratePerChunk);
+  const totalChk = xnoToChk(exactTotalXno);
+  const chkPerMin = Math.round(totalChk / safeMinutes);
 
   return {
     wireChunkBytes: WIRE_CHUNK_BYTES,
     totalBytes: safeBytes,
     totalChunks16KB,
     pricePerChunkXno: exactSettlementXno(ratePerChunk, 12),
+    chkPerChunk,
+    totalChk,
+    chkPerMin,
     exactTotalXno,
     exactRatePerMinXno,
     visibleTotalXno: roundVisibleXno(exactTotalXno, 4),
@@ -328,6 +360,9 @@ async function recalculateCatalogPricingFromTorrents(catalogItems) {
     item.wireChunkBytes = pricing.wireChunkBytes;
     item.totalChunks16KB = pricing.totalChunks16KB;
     item.pricePerChunkXno = pricing.pricePerChunkXno;
+    item.chkPerChunk = pricing.chkPerChunk;
+    item.totalChk = pricing.totalChk;
+    item.chkPerMin = pricing.chkPerMin;
     item.ratePerMin = pricing.visibleRatePerMinXno;
     item.visibleTotalXno = pricing.visibleTotalXno;
     item.exactRatePerMinXno = pricing.exactRatePerMinXno;
@@ -407,6 +442,12 @@ function renderReelsVisualList(itemsOverride = null) {
   container.innerHTML = filtered
     .map(({ item, index }) => {
       const chunks = Number(item.totalChunks16KB || 0).toLocaleString("es-ES");
+      const totalChk = Number(item.totalChk) > 0
+        ? Number(item.totalChk)
+        : xnoToChk(item.exactTotalXno || 0);
+      const chkPerMin = Number(item.chkPerMin) > 0
+        ? Number(item.chkPerMin)
+        : xnoToChk(item.ratePerMin || 0);
       const visibleRate = Number(item.ratePerMin || 0).toFixed(4);
       const exactTotal = Number(item.exactTotalXno || 0);
       const licenseLabel =
@@ -426,7 +467,7 @@ function renderReelsVisualList(itemsOverride = null) {
           <p class="reel-card-meta">
             <span>⏱ ${escapeHtml(item.duration || "90 MIN")} (${escapeHtml(item.year || "2026")})</span>
             <span>📦 ${chunks} chunks (16 KB)</span>
-            <span>Ӿ ${visibleRate}/min (Exacto: ${exactTotal} Ӿ)</span>
+            <span>◈ ${formatChk(totalChk, true)} (${formatChk(chkPerMin, true)}/min · ${visibleRate} Ӿ/min · Exacto: ${exactTotal} Ӿ)</span>
           </p>
           <p class="reel-card-wallet">Autor: <code>${escapeHtml(shortWallet)}</code></p>
           <div class="reel-card-actions">
@@ -516,7 +557,7 @@ async function handleInspectModalMagnet() {
     }
 
     logAdmin(
-      `Inspección completada: ${pricing.totalChunks16KB.toLocaleString()} chunks de 16 KB (${(meta.totalBytes / (1024 * 1024)).toFixed(2)} MB) → ${pricing.exactTotalXno} Ӿ exactos.`
+      `Inspección completada: ${pricing.totalChunks16KB.toLocaleString("es-ES")} chunks de 16 KB (${(meta.totalBytes / (1024 * 1024)).toFixed(2)} MB) → ${formatChk(pricing.totalChk)} (${pricing.exactTotalXno} Ӿ exactos).`
     );
   } catch (err) {
     alert("No se pudieron leer metadatos del swarm: " + err.message);
@@ -554,6 +595,9 @@ function handleSaveReelForm(e) {
   });
 
   const manualVisibleRate = Number($("reelRatePerMinInput").value);
+  const resolvedVisibleRate = Number.isFinite(manualVisibleRate) && manualVisibleRate >= 0
+    ? manualVisibleRate
+    : pricing.visibleRatePerMinXno;
 
   const updatedReel = {
     ...existing,
@@ -573,9 +617,10 @@ function handleSaveReelForm(e) {
     wireChunkBytes: pricing.wireChunkBytes,
     totalChunks16KB: Number($("reelChunksInput").value) || pricing.totalChunks16KB,
     pricePerChunkXno: pricing.pricePerChunkXno,
-    ratePerMin: Number.isFinite(manualVisibleRate) && manualVisibleRate >= 0
-      ? manualVisibleRate
-      : pricing.visibleRatePerMinXno,
+    chkPerChunk: pricing.chkPerChunk,
+    totalChk: pricing.totalChk,
+    chkPerMin: pricing.totalChk > 0 ? pricing.chkPerMin : xnoToChk(resolvedVisibleRate),
+    ratePerMin: resolvedVisibleRate,
     visibleTotalXno: pricing.visibleTotalXno,
     exactRatePerMinXno: pricing.exactRatePerMinXno,
     exactTotalXno: pricing.exactTotalXno,
@@ -588,10 +633,10 @@ function handleSaveReelForm(e) {
 
   if (index >= 0) {
     list[index] = updatedReel;
-    logAdmin(`Bobina #${index + 1} ("${updatedReel.title}") actualizada.`);
+    logAdmin(`Bobina #${index + 1} ("${updatedReel.title}") actualizada (${formatChk(updatedReel.totalChk)}).`);
   } else {
     list.push(updatedReel);
-    logAdmin(`Nueva bobina "${updatedReel.title}" agregada a la cartelera.`);
+    logAdmin(`Nueva bobina "${updatedReel.title}" agregada a la cartelera (${formatChk(updatedReel.totalChk)}).`);
   }
 
   writeCatalogArrayToEditor(list);
@@ -660,7 +705,7 @@ async function handleMasterPublishPipeline() {
     const pgpMode = $("pgpModeSelect")?.value || "cleartext";
     const passphrase = $("adminPassphraseInput")?.value || ""; // Opcional
 
-    // Recalcular chunks de 16 KB y precios exactos desde el swarm antes de firmar
+    // Recalcular chunks de 16 KB, CHK y precios exactos desde el swarm antes de firmar
     const catalogItems = await recalculateCatalogPricingFromTorrents(rawItems);
     writeCatalogArrayToEditor(catalogItems);
 
@@ -880,7 +925,7 @@ function saveNetworkSettingsFromForm() {
 
   runtimeSettings = {
     theaterWallet: wallet || runtimeSettings.theaterWallet,
-    pricePerChunkXno: Number($("pricePerChunkInput")?.value) || 0.0000000001,
+    pricePerChunkXno: Number($("pricePerChunkInput")?.value) || XNO_PER_CHK,
     nanoRpcUrl: $("nanoRpcUrlInput")?.value.trim() || "http://127.0.0.1:7076",
     dedicatedTracker: $("dedicatedTrackerInput")?.value.trim() || "ws://localhost:8000",
     dedicatedSeederApi: $("dedicatedSeederApiInput")?.value.trim() || "http://127.0.0.1:9000/api",
@@ -889,7 +934,8 @@ function saveNetworkSettingsFromForm() {
 
   localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(runtimeSettings));
   updateTopbarHealthPills();
-  logAdmin("✔ Parámetros de red Nano, Trackers y Apps Script guardados.");
+  const chkPerChunk = xnoToChk(runtimeSettings.pricePerChunkXno);
+  logAdmin(`✔ Parámetros guardados (Tarifa: ${chkPerChunk} CHK = ${runtimeSettings.pricePerChunkXno} XNO/chunk).`);
 }
 
 async function testSheetsConnection() {

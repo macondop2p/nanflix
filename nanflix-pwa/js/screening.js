@@ -1,11 +1,20 @@
 /* ========================================================================
-   NANFLIX // 35MM — SALA DE PROYECCIÓN P2P Y CORTE DE BOLETOS POR CHUNKS (16 KB)
+   NANFLIX // 35MM — SALA DE PROYECCIÓN P2P Y CORTE DE BOLETOS POR CHUNKS (CHK)
    ubicacion: nanflix-pwa/js/screening.js(NO BORRAR)
    ======================================================================== */
 
-import { NANO_CONFIG } from "./constants.js";
+import { NANO_CONFIG, CHK_CONFIG } from "./constants.js";
 import { state, saveSessionToStorage } from "./state.js";
-import { $, pad2, formatXno, isValidNanoAddress } from "./utils.js";
+import {
+  $,
+  pad2,
+  formatXno,
+  formatChk,
+  formatChkWithXno,
+  xnoToChk,
+  isValidNanoAddress,
+  renderChkIconSvg
+} from "./utils.js";
 import { getFilmById } from "./catalog.js";
 import {
   updateBalancesUI,
@@ -62,7 +71,7 @@ function extractInfoHashFromMagnet(magnetURI) {
 }
 
 /* ------------------------------------------------------------------------
-   1. CONTABILIDAD POR CHUNKS DE 16 KB (EVENTO nanflix:p2p-chunk)
+   1. CONTABILIDAD POR CHUNKS DE 16 KB (EVENTO nanflix:p2p-chunk → CHK / XNO)
    ------------------------------------------------------------------------ */
 
 function syncReelAnimationWithChunks() {
@@ -86,12 +95,27 @@ function syncReelAnimationWithChunks() {
 
 function updateScreeningCostDisplay() {
   const { creator, seeders, theater } = NANO_CONFIG.revenueSplit;
-  const visibleSpent = roundChainXno(exactSessionSpentXno);
+  const exactChk = xnoToChk(exactSessionSpentXno);
+  const visibleSpentXno = roundChainXno(exactSessionSpentXno);
 
-  if ($("sessionSpentText")) $("sessionSpentText").textContent = formatXno(visibleSpent);
-  if ($("splitCreators")) $("splitCreators").textContent = formatXno(visibleSpent * creator);
-  if ($("splitBooth")) $("splitBooth").textContent = formatXno(visibleSpent * seeders);
-  if ($("splitTheater")) $("splitTheater").textContent = formatXno(visibleSpent * theater);
+  const spentEl = $("sessionSpentText");
+  const creatorsEl = $("splitCreators");
+  const boothEl = $("splitBooth");
+  const theaterEl = $("splitTheater");
+
+  if (spentEl) {
+    spentEl.innerHTML = `${renderChkIconSvg(13)} ${formatChkWithXno(exactSessionSpentXno, { compactChk: true })}`;
+    spentEl.title = `${formatChk(exactChk)} (${formatXno(visibleSpentXno, 6)})`;
+  }
+  if (creatorsEl) {
+    creatorsEl.textContent = formatChk(Math.round(exactChk * creator), { compact: true });
+  }
+  if (boothEl) {
+    boothEl.textContent = formatChk(Math.round(exactChk * seeders), { compact: true });
+  }
+  if (theaterEl) {
+    theaterEl.textContent = formatChk(Math.round(exactChk * theater), { compact: true });
+  }
 }
 
 function handleP2PChunkTransfer(event) {
@@ -122,10 +146,10 @@ function handleP2PChunkTransfer(event) {
     (liveSwarmStats.downloadedPieces16KB || 0) + piecesDelta
   );
 
-  // Tarifa por bloque de 16 KB firmada en el catálogo o tarifa base del nodo dedicado
+  // Tarifa por bloque de 16 KB firmada en el catálogo o tarifa base (1 CHK = 1e-10 XNO)
   const ratePerChunk = Number(film.pricePerChunkXno) > 0
     ? Number(film.pricePerChunkXno)
-    : PRICE_PER_PIECE;
+    : PRICE_PER_PIECE || CHK_CONFIG.xnoPerChk;
 
   let chunkCostXno = roundExactXno(piecesDelta * ratePerChunk, 10);
 
@@ -145,7 +169,7 @@ function handleP2PChunkTransfer(event) {
   // Verificar saldo disponible antes de descontar el bloque descargado
   if (state.balance < chunkCostXno) {
     closeScreening();
-    alert("Tu talonario de taquilla llegó a 0.0000 Ӿ. Envía XNO a tu dirección de Taquilla para continuar descargando piezas.");
+    alert("Tu talonario de taquilla llegó a 0 CHK (0.0000 Ӿ). Envía XNO a tu dirección de Taquilla para continuar descargando piezas.");
     openTaquilla();
     return;
   }
@@ -438,6 +462,8 @@ async function settleAccumulatedMicroPayout(film, { forceFinal = false } = {}) {
   try {
     const seed = state.identity?.sovereign?.nanoSeed;
     const senderAddr = state.identity?.activeNanoAddress;
+    const settledChkLabel = formatChkWithXno(amountToSettle, { compactChk: true });
+    const totalSessionChkLabel = formatChkWithXno(exactSessionSpentXno || state.sessionSpent, { compactChk: true });
 
     if (
       state.identity.mode === "advanced" &&
@@ -451,31 +477,31 @@ async function settleAccumulatedMicroPayout(film, { forceFinal = false } = {}) {
       });
       const primaryHash = Array.isArray(txHashes) ? txHashes[0] : String(txHashes || "");
       console.info(
-        `[NANFLIX XNO] Liquidación por chunks confirmada (${formatXno(amountToSettle)} | ${liveSwarmStats.downloadedPieces16KB} piezas 16KB) | Hash: ${primaryHash}`
+        `[NANFLIX XNO/CHK] Liquidación por chunks confirmada (${settledChkLabel} | ${liveSwarmStats.downloadedPieces16KB} piezas 16KB) | Hash: ${primaryHash}`
       );
       if (forceFinal && primaryHash) {
         addLedgerEntry(
           `FUNCIÓN: ${film.title} (${liveSwarmStats.downloadedPieces16KB} CHUNKS)`,
-          `-${formatXno(state.sessionSpent)}`,
+          `-${totalSessionChkLabel}`,
           "out",
           primaryHash
         );
       }
     } else {
       console.info(
-        `[NANFLIX XNO] Corte por chunks registrado (${formatXno(amountToSettle)} | ${liveSwarmStats.downloadedPieces16KB} piezas 16KB) en cuenta ${senderAddr}.`
+        `[NANFLIX XNO/CHK] Corte por chunks registrado (${settledChkLabel} | ${liveSwarmStats.downloadedPieces16KB} piezas 16KB) en cuenta ${senderAddr}.`
       );
       if (forceFinal) {
         addLedgerEntry(
           `FUNCIÓN: ${film.title} (${liveSwarmStats.downloadedPieces16KB} CHUNKS)`,
-          `-${formatXno(state.sessionSpent)}`,
+          `-${totalSessionChkLabel}`,
           "out"
         );
       }
     }
   } catch (err) {
     unsettledSpentXno = roundExactXno(unsettledSpentXno + amountToSettle, 10);
-    console.warn("[NANFLIX XNO] Liquidación diferida por error RPC:", err);
+    console.warn("[NANFLIX XNO/CHK] Liquidación diferida por error RPC:", err);
   } finally {
     settlementInFlight = false;
   }
@@ -499,7 +525,7 @@ export function openScreening(filmId) {
 
   const effectivePieceRate = Number(film.pricePerChunkXno) > 0
     ? Number(film.pricePerChunkXno)
-    : PRICE_PER_PIECE;
+    : PRICE_PER_PIECE || CHK_CONFIG.xnoPerChk;
 
   const filmExactCost = Number(film.exactTotalXno) > 0
     ? Number(film.exactTotalXno)
@@ -514,7 +540,7 @@ export function openScreening(filmId) {
 
   if (requiredEntryXno > 0 && state.balance < requiredEntryXno) {
     alert(
-      `Tu saldo actual (${formatXno(state.balance)}) es inferior al mínimo requerido para esta bobina (${formatXno(requiredEntryXno)}). Recarga tu dirección Nano en Taquilla.`
+      `Tu saldo actual (${formatChkWithXno(state.balance)}) es inferior al mínimo requerido para esta bobina (${formatChkWithXno(requiredEntryXno)}). Recarga tu dirección en Taquilla.`
     );
     openTaquilla();
     return;
@@ -538,21 +564,23 @@ export function openScreening(filmId) {
   exactSessionSpentXno = 0;
   unsettledSpentXno = 0;
 
-  const visibleRate = Number(film.ratePerMin || 0);
+  const visibleRateXno = Number(film.ratePerMin || 0);
+  const ratePerMinChk = Number(film.chkPerMin) > 0
+    ? Number(film.chkPerMin)
+    : xnoToChk(visibleRateXno);
+
   const titleEl = $("playerTitle");
   if (titleEl) {
-    titleEl.textContent = visibleRate > 0
-      ? `${film.title} (${formatXno(visibleRate)}/MIN)`
+    titleEl.textContent = visibleRateXno > 0
+      ? `${film.title} (${formatChk(ratePerMinChk, { compact: true })}/MIN · ${formatXno(visibleRateXno)}/MIN)`
       : film.title;
   }
 
   if ($("playerAudience")) $("playerAudience").textContent = film.audience + 1;
   if ($("playerProjectionists")) $("playerProjectionists").textContent = film.projectionists;
   if ($("playerElapsed")) $("playerElapsed").textContent = "00:00";
-  if ($("sessionSpentText")) $("sessionSpentText").textContent = formatXno(0);
-  if ($("splitCreators")) $("splitCreators").textContent = formatXno(0);
-  if ($("splitBooth")) $("splitBooth").textContent = formatXno(0);
-  if ($("splitTheater")) $("splitTheater").textContent = formatXno(0);
+
+  updateScreeningCostDisplay();
 
   const modal = $("screeningModal");
   if (modal) {
@@ -606,19 +634,20 @@ export async function closeScreening() {
   }
 
   const finishedFilm = state.activeFilm;
-  const totalSpent = roundChainXno(exactSessionSpentXno);
+  const totalSpentExact = exactSessionSpentXno;
+  const totalSpentChain = roundChainXno(exactSessionSpentXno);
   const downloadedChunks = liveSwarmStats.downloadedPieces16KB || 0;
 
   detachWebTorrentStream({ preserveBoothSeeding: false });
 
   try {
-    if (finishedFilm && totalSpent > 0) {
+    if (finishedFilm && totalSpentExact > 0) {
       if (unsettledSpentXno >= MIN_PAYOUT_UNIT_XNO) {
         await settleAccumulatedMicroPayout(finishedFilm, { forceFinal: true });
       } else {
         addLedgerEntry(
           `FUNCIÓN: ${finishedFilm.title} (${downloadedChunks} CHUNKS)`,
-          `-${formatXno(totalSpent)}`,
+          `-${formatChkWithXno(totalSpentExact || totalSpentChain, { compactChk: true })}`,
           "out"
         );
       }
@@ -639,7 +668,7 @@ export async function closeScreening() {
 }
 
 /* ------------------------------------------------------------------------
-   5. RENDERIZADO DE PROYECTOR 35MM (DIRIGIDO POR CHUNKS DE 16 KB)
+   5. RENDERIZADO DE PROYECTOR 35MM (DIRIGIDO POR CHUNKS DE 16 KB / CHK)
    ------------------------------------------------------------------------ */
 
 function startProjectorCanvas() {
@@ -657,6 +686,7 @@ function startProjectorCanvas() {
       const totalChunks = downChunks + upChunks;
       const peers = Number(liveSwarmStats.peers || 0);
       const bufferedSec = Number(liveSwarmStats.bufferedSeconds || 0);
+      const spentChk = xnoToChk(exactSessionSpentXno);
 
       ctx.fillStyle = "#0b0a09";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -677,7 +707,7 @@ function startProjectorCanvas() {
       ctx.beginPath();
       ctx.moveTo(cx, cy);
       ctx.lineTo(cx + Math.cos(angle) * 68, cy + Math.sin(angle) * 68);
-      ctx.strokeStyle = "#FF5500";
+      ctx.strokeStyle = "#00F0FF";
       ctx.lineWidth = 3;
       ctx.stroke();
 
@@ -685,7 +715,7 @@ function startProjectorCanvas() {
       ctx.font = "bold 15px 'Courier New', monospace";
       ctx.textAlign = "center";
       ctx.fillText(
-        `CHUNKS (${WIRE_CHUNK_BYTES / 1024}KB): ↓${downChunks} / ↑${upChunks} | PEERS: ${peers}`,
+        `CHUNKS (${WIRE_CHUNK_BYTES / 1024}KB): ↓${downChunks} / ↑${upChunks} (${formatChk(spentChk, { compact: true })}) | PEERS: ${peers}`,
         cx,
         cy + 98
       );

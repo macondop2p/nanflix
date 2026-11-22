@@ -1,16 +1,26 @@
 /* ========================================================================
-   NANFLIX // 35MM — TAQUILLA NANO (XNO) ON-CHAIN, LIBRO MAYOR Y CABINA P2P
+   NANFLIX // 35MM — TAQUILLA NANO (XNO / CHK) ON-CHAIN, LIBRO MAYOR Y CABINA P2P
    ubicacion: nanflix-pwa/js/taquilla.js(NO BORRAR)
    ======================================================================== */
 
-import { DEDICATED_NODE_CONFIG, NANO_CONFIG } from "./constants.js";
+import { DEDICATED_NODE_CONFIG, NANO_CONFIG, CHK_CONFIG } from "./constants.js";
 import { state, saveSessionToStorage, applyOnChainAccountState } from "./state.js";
-import { $, formatXno, rawToXno, isValidNanoAddress, copyToClipboard } from "./utils.js";
+import {
+  $,
+  formatXno,
+  formatChk,
+  formatChkWithXno,
+  xnoToChk,
+  rawToXno,
+  isValidNanoAddress,
+  copyToClipboard,
+  renderChkIconSvg
+} from "./utils.js";
 import { apiSyncGamification } from "./sheets-api.js";
 import { setBoothSeedingState } from "../webtorrent/torrent-control.js";
 
 const MIN_OPERABLE_XNO = 0.000001;
-const MIN_RECEIVABLE_RAW = "1000000000000000000000000"; // 0.000001 XNO en raw
+const MIN_RECEIVABLE_RAW = "1000000000000000000000000"; // 0.000001 XNO (10,000 CHK) en raw
 
 let boothMonitorId = null;
 let boothTicksSinceSync = 0;
@@ -186,8 +196,8 @@ export async function syncOnChainNanoBalance({ silent = false } = {}) {
     if (delta >= MIN_OPERABLE_XNO && (frontierChanged || prevBalance === 0)) {
       lastRecordedFrontier = currentFrontier;
       addLedgerEntry(
-        "DEPÓSITO CONFIRMADO EN RED NANO (XNO)",
-        `+${formatXno(delta)}`,
+        "DEPÓSITO CONFIRMADO EN RED NANO",
+        `+${formatChkWithXno(delta, { compactChk: true })}`,
         "in",
         currentFrontier
       );
@@ -210,9 +220,16 @@ export async function syncOnChainNanoBalance({ silent = false } = {}) {
     }
 
     console.info(
-      `[NANFLIX XNO] RPC Sync OK | Confirmado: ${formatXno(confirmedXno)} | Pendiente: ${formatXno(pendingXno)}`
+      `[NANFLIX XNO/CHK] RPC Sync OK | Confirmado: ${formatChkWithXno(confirmedXno)} | Pendiente: ${formatChkWithXno(pendingXno)}`
     );
-    return { ok: true, balanceXno: confirmedXno, pendingXno, frontier: currentFrontier };
+    return {
+      ok: true,
+      balanceXno: confirmedXno,
+      balanceChk: xnoToChk(confirmedXno),
+      pendingXno,
+      pendingChk: xnoToChk(pendingXno),
+      frontier: currentFrontier
+    };
   } catch (err) {
     if (!silent) {
       console.error("[NANFLIX XNO] Error consultando balance on-chain:", err);
@@ -248,32 +265,45 @@ function syncBalanceWithSheets() {
 }
 
 /* ------------------------------------------------------------------------
-   2. INTERFAZ DE BALANCES Y LIBRO MAYOR DE AUDITORÍA
+   2. INTERFAZ DE BALANCES (CHK + XNO) Y LIBRO MAYOR DE AUDITORÍA
    ------------------------------------------------------------------------ */
 
 export function updateBalancesUI() {
-  const formatted = formatXno(state.balance);
+  const balanceChk = xnoToChk(state.balance);
+  const formattedHeader = formatChk(balanceChk, { compact: true });
+  const formattedFull = formatChkWithXno(state.balance, { compactChk: false });
+  const boothFormatted = formatChkWithXno(state.boothEarned, { compactChk: true });
+  const rateSpec = `1 ${CHK_CONFIG?.symbol || "CHK"} = ${CHK_CONFIG?.xnoPerChk ?? 0.0000000001} ${NANO_CONFIG.currency}`;
+
   const headerEl = $("headerBalance");
+  const headerXnoEl = $("headerBalanceXno");
   const modalEl = $("modalBalance");
   const boothEarnedEl = $("boothEarnedText");
   const cabinaEarnedEl = $("cabinaEarnedLarge");
   const addrLabelEl = $("modalWalletAddressLabel");
 
-  if (headerEl) headerEl.textContent = formatted;
-  if (modalEl) {
-    modalEl.textContent = state.pendingReceivable > 0
-      ? `${formatted} (+${formatXno(state.pendingReceivable)} PEND.)`
-      : formatted;
+  if (headerEl) {
+    headerEl.innerHTML = `${renderChkIconSvg(13)} ${formattedHeader}`;
+    headerEl.title = formattedFull;
   }
-  if (boothEarnedEl) boothEarnedEl.textContent = formatXno(state.boothEarned);
-  if (cabinaEarnedEl) cabinaEarnedEl.textContent = formatXno(state.boothEarned);
+  if (headerXnoEl) {
+    headerXnoEl.textContent = formatXno(state.balance);
+  }
+  if (modalEl) {
+    const pendingChk = xnoToChk(state.pendingReceivable);
+    modalEl.innerHTML = state.pendingReceivable > 0
+      ? `${renderChkIconSvg(18)} ${formattedFull} (+${formatChk(pendingChk, { compact: true })} PEND.)`
+      : `${renderChkIconSvg(18)} ${formattedFull}`;
+  }
+  if (boothEarnedEl) boothEarnedEl.textContent = boothFormatted;
+  if (cabinaEarnedEl) cabinaEarnedEl.textContent = boothFormatted;
 
   if (addrLabelEl) {
     if (state.identity?.activeNanoAddress && isValidNanoAddress(state.identity.activeNanoAddress)) {
       const short = `${state.identity.activeNanoAddress.slice(0, 11)}...${state.identity.activeNanoAddress.slice(-7)}`;
-      addrLabelEl.textContent = `DIRECCIÓN: ${short} // RED REAL XNO`;
+      addrLabelEl.textContent = `DIRECCIÓN: ${short} // ${rateSpec}`;
     } else {
-      addrLabelEl.textContent = "DIRECCIÓN: SIN CREDENCIAL ACTIVA // RED REAL XNO";
+      addrLabelEl.textContent = `DIRECCIÓN: SIN CREDENCIAL ACTIVA // ${rateSpec}`;
     }
   }
 }
@@ -281,7 +311,7 @@ export function updateBalancesUI() {
 export function addLedgerEntry(label, amount, type = "in", txHash = "") {
   const entry = {
     label: String(label || "MOVIMIENTO DE TAQUILLA"),
-    amount: String(amount || "0.0000 Ӿ"),
+    amount: String(amount || "0 CHK (0.0000 Ӿ)"),
     type: type === "out" ? "out" : "in",
     txHash: String(txHash || ""),
     date: new Date().toISOString()
@@ -304,13 +334,15 @@ export function renderLedger() {
   const list = $("ledgerList");
   if (!list) return;
 
+  const chkCode = CHK_CONFIG?.symbol || "CHK";
+
   if (!state.ledger.length) {
     list.innerHTML = `
       <div class="xno-ticket ticket-full">
         <div class="xno-ticket__body ticket-body-full">
           <span class="ticket-kicker">SIN MOVIMIENTOS ON-CHAIN EN ESTA SESIÓN</span>
         </div>
-        <div class="xno-ticket__stub"><span>XNO</span></div>
+        <div class="xno-ticket__stub xno-ticket__stub--chk"><span>${escapeHtml(chkCode)}</span></div>
       </div>
     `;
     return;
@@ -325,14 +357,14 @@ export function renderLedger() {
           <span class="ticket-kicker">${escapeHtml(entry.label)}${hashTag}</span>
           <strong>${escapeHtml(entry.amount)}</strong>
         </div>
-        <div class="xno-ticket__stub"><span>XNO</span></div>
+        <div class="xno-ticket__stub xno-ticket__stub--chk"><span>${escapeHtml(chkCode)}</span></div>
       </div>
     `;
   }).join("");
 }
 
 /* ------------------------------------------------------------------------
-   3. RECARGA REAL DE BILLETERA (DEPÓSITO XNO + VERIFICACIÓN RPC)
+   3. RECARGA REAL DE BILLETERA (DEPÓSITO XNO / CHK + VERIFICACIÓN RPC)
    ------------------------------------------------------------------------ */
 
 /**
@@ -342,7 +374,7 @@ export function renderLedger() {
 export async function requestRealTopUp(suggestedAmount = 0) {
   const addr = state.identity?.activeNanoAddress;
   if (!addr || !isValidNanoAddress(addr)) {
-    alert("Activa primero tu billetera Nano en [07] PERFIL & CREDENCIALES para recibir XNO reales.");
+    alert("Activa primero tu billetera Nano en [07] PERFIL & CREDENCIALES para recibir fondos reales.");
     return;
   }
 
@@ -351,7 +383,10 @@ export async function requestRealTopUp(suggestedAmount = 0) {
 
   const labelEl = $("modalWalletAddressLabel");
   if (labelEl) {
-    labelEl.textContent = `✔ DIRECCIÓN COPIADA — ENVÍA ${suggestedAmount > 0 ? `${suggestedAmount} XNO` : "XNO"} Y PULSA VERIFICAR`;
+    const chkText = suggestedAmount > 0
+      ? ` (${formatChk(xnoToChk(suggestedAmount), { compact: true })})`
+      : "";
+    labelEl.textContent = `✔ DIRECCIÓN COPIADA — ENVÍA ${suggestedAmount > 0 ? `${suggestedAmount} XNO${chkText}` : "XNO"} Y PULSA VERIFICAR`;
   }
 
   console.info(`[NANFLIX TAQUILLA] Dirección copiada para depósito real: ${nanoUri}`);
@@ -410,7 +445,13 @@ export function recordVerifiedBoothPayout(amountXno, peerNanoAddress = "", txHas
   updateBalancesUI();
 
   const peerShort = peerNanoAddress ? `${peerNanoAddress.slice(0, 9)}...` : "PEER P2P";
-  addLedgerEntry(`CABINA P2P: PIEZAS SERVIDAS A ${peerShort}`, `+${formatXno(earned)}`, "in", txHash);
+  const servedChunks = xnoToChk(earned).toLocaleString("es-ES");
+  addLedgerEntry(
+    `CABINA P2P: ${servedChunks} CHUNKS A ${peerShort}`,
+    `+${formatChkWithXno(earned, { compactChk: true })}`,
+    "in",
+    txHash
+  );
   syncBalanceWithSheets();
 }
 

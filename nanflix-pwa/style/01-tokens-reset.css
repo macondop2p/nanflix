@@ -131,3 +131,18 @@ body::before {
   align-items: center;
   margin-top: 12px;
 }
+/* Insignia e isotipo estético CHK (Chunks) */
+.chk-icon {
+  display: inline-block;
+  vertical-align: -2px;
+  flex-shrink: 0;
+  background: #121926;
+  border-radius: 3px;
+  padding: 1px;
+}
+
+.xno-ticket__stub--chk {
+  background: #121926;
+  color: #00F0FF;
+  border-left: 2px dashed var(--ticket-ink);
+}
