@@ -1,0 +1,117 @@
+/* ==========================================================================
+   5. GAMIFICACIÓN, PROGRESO DE CELULOIDE Y CONTROLES DE BILLETERA
+   ubicacion: nanflix-pwa/style/05-gamification.css
+   ========================================================================== */
+.milestone-card.completed {
+  border-color: var(--ticket-gold);
+  box-shadow: 5px 5px 0px var(--ticket-gold);
+}
+
+.milestone-title {
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  text-transform: uppercase;
+}
+
+.milestone-desc {
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.capacity-tiers {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.tier-box {
+  border: 1px solid var(--tape-border);
+  background: var(--bg-carbon);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  font-size: 0.66rem;
+  text-align: center;
+}
+
+.tier-box.active-device {
+  border: 2px solid var(--accent-burn);
+  color: var(--accent-burn);
+}
+
+.progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.72rem;
+}
+
+.celluloid-progress {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: 3px;
+  padding: 4px;
+  background: var(--bg-carbon);
+  border: 1px solid var(--tape-border);
+}
+
+.celluloid-cell {
+  height: 10px;
+  background: #252525;
+}
+
+.celluloid-cell.filled {
+  background: var(--accent-burn);
+}
+
+.wallet-copy-box {
+  border: 1px solid var(--tape-border);
+  background: var(--bg-carbon);
+  padding: 8px;
+}
+
+.wallet-address-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.wallet-address-row code {
+  font-size: 0.72rem;
+  word-break: break-all;
+  color: var(--text-newsprint);
+}
+
+.faucet-steps {
+  padding-left: 18px;
+  font-size: 0.74rem;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.film-select,
+.film-input {
+  width: 100%;
+  background: var(--bg-carbon);
+  color: var(--text-newsprint);
+  border: 2px solid var(--tape-border);
+  padding: 9px 10px;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}
+
+.film-input:focus {
+  border-color: var(--accent-burn);
+  outline: none;
+}
+
+.milestone-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.milestone-actions--stack {
+  flex-direction: column;
+}

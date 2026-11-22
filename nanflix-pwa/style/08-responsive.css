@@ -1,0 +1,39 @@
+/* ==========================================================================
+   8. ADAPTACIÓN RESPONSIVE (MÓVIL / ANDROID / ANDROID TV)
+   ubicacion: nanflix-pwa/style/08-responsive.css
+   ========================================================================== */
+@media (max-width: 767px) {
+  :root { --sidebar-w: 0px; --bottombar-h: 64px; }
+  .app-sidebar, .desktop-dock-info, .platform-switcher, #topbarProfileBtn { display: none !important; }
+  .mobile-bottom-nav { display: flex !important; }
+  .topbar-search { display: none; }
+  .topbar-search.mobile-open {
+    display: flex;
+    position: fixed;
+    top: var(--topbar-h);
+    left: 0;
+    right: 0;
+    max-width: 100%;
+    z-index: 1001;
+    border-bottom: 2px solid var(--accent-burn);
+  }
+  .hero-marquee,
+  .gamification-banner,
+  .profile-hero-banner,
+  .mode-selector-grid,
+  .profile-advanced-grid,
+  .split-grid { grid-template-columns: 1fr; }
+}
+
+html[data-platform="android"] .app-sidebar,
+html[data-platform="android"] .desktop-dock-info,
+html[data-platform="android"] .topbar-search { display: none !important; }
+html[data-platform="android"] .mobile-bottom-nav { display: flex !important; }
+html[data-platform="android"] .hero-marquee,
+html[data-platform="android"] .gamification-banner,
+html[data-platform="android"] .profile-hero-banner,
+html[data-platform="android"] .mode-selector-grid,
+html[data-platform="android"] .profile-advanced-grid { grid-template-columns: 1fr; }
+
+html[data-platform="tv"] .film-grid { grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 24px; }
+html[data-platform="tv"] .nav-item { padding: 15px 14px; font-size: 0.95rem; }

@@ -1,18 +1,48 @@
 /* ========================================================================
-   NANFLIX // 35MM — CONECTOR CON GOOGLE APPS SCRIPT (SHEETS API)
+   NANFLIX // 35MM — CONECTOR CON GOOGLE APPS SCRIPT (SHEETS API - PRODUCCIÓN)
+   ubicacion: nanflix-pwa/js/sheets-api.js(NO BORRAR)
    ======================================================================== */
 
-// Reemplaza esta constante con la URL /exec generada al implementar tu Apps Script
-export const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbxPIw7ZcarW_hx-amnkJdogHLyLYQpXqGZlNQ6Mcbz_u-PzzSbWwPpLv9dG2VAZXlZj9w/exec";
+import { SHEETS_API_CONFIG } from "./constants.js";
+
+// Exportado por compatibilidad con scripts de diagnóstico y módulos existentes
+export const GAS_WEBAPP_URL = SHEETS_API_CONFIG.endpoint;
 
 function isConfigured() {
-  return Boolean(GAS_WEBAPP_URL && GAS_WEBAPP_URL.startsWith("https://"));
+  return Boolean(
+    GAS_WEBAPP_URL &&
+    GAS_WEBAPP_URL.startsWith("https://script.google.com/")
+  );
+}
+
+async function fetchWithTimeout(url, options = {}) {
+  const controller = new AbortController();
+  const timeoutMs = SHEETS_API_CONFIG.timeoutMs || 12000;
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(url, {
+      ...options,
+      redirect: "follow",
+      signal: controller.signal
+    });
+
+    const rawText = await response.text();
+    try {
+      return JSON.parse(rawText);
+    } catch {
+      throw new Error(
+        `Respuesta no JSON desde Apps Script (HTTP ${response.status}). Verifica que el acceso esté en 'Cualquier usuario'.`
+      );
+    }
+  } finally {
+    clearTimeout(timerId);
+  }
 }
 
 export async function gasGet(action, params = {}) {
   if (!isConfigured()) {
-    console.warn(`[NANFLIX SHEETS] GET "${action}" omitido: GAS_WEBAPP_URL no configurada.`);
-    return { ok: false, offline: true, error: "GAS_WEBAPP_URL no configurada." };
+    return { ok: false, offline: true, error: "SHEETS_API_CONFIG.endpoint no configurado." };
   }
 
   try {
@@ -24,60 +54,73 @@ export async function gasGet(action, params = {}) {
       }
     });
 
-    console.debug(`[NANFLIX SHEETS] → GET ${action}`, params);
-    const response = await fetch(url.toString(), { method: "GET" });
-    const data = await response.json();
-
-    if (data.ok) {
-      console.info(`[NANFLIX SHEETS] ← GET ${action} OK`);
-    } else {
-      console.warn(`[NANFLIX SHEETS] ← GET ${action} rechazado:`, data.error || data);
+    const data = await fetchWithTimeout(url.toString(), { method: "GET" });
+    if (!data?.ok) {
+      console.warn(`[NANFLIX SHEETS] ← GET ${action} rechazado:`, data?.error || data);
     }
-
     return data;
   } catch (err) {
-    console.warn(`[NANFLIX SHEETS] Error de red en GET "${action}" (modo offline):`, err.message);
-    return { ok: false, offline: true, error: err.message };
+    const isTimeout = err?.name === "AbortError";
+    console.warn(
+      `[NANFLIX SHEETS] ${isTimeout ? "Timeout" : "Error de red"} en GET "${action}":`,
+      err.message
+    );
+    return {
+      ok: false,
+      offline: true,
+      timeout: isTimeout,
+      error: isTimeout ? "Tiempo de espera agotado con Google Sheets." : err.message
+    };
   }
 }
 
 export async function gasPost(action, payload = {}) {
   if (!isConfigured()) {
-    console.warn(`[NANFLIX SHEETS] POST "${action}" omitido: GAS_WEBAPP_URL no configurada.`);
-    return { ok: false, offline: true, error: "GAS_WEBAPP_URL no configurada." };
+    return { ok: false, offline: true, error: "SHEETS_API_CONFIG.endpoint no configurado." };
   }
 
   try {
-    console.debug(`[NANFLIX SHEETS] → POST ${action}`, {
-      userId: payload.userId || "(nuevo)",
-      alias: payload.alias || payload.toAlias || undefined,
-      milestoneType: payload.milestoneType || undefined
-    });
-
-    const response = await fetch(GAS_WEBAPP_URL, {
+    const data = await fetchWithTimeout(GAS_WEBAPP_URL, {
       method: "POST",
-      // text/plain evita el preflight OPTIONS de CORS en Google Apps Script
+      // text/plain evita el preflight OPTIONS de CORS en Google Apps Script[cite: 1]
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify({ action, ...payload })
     });
-    const data = await response.json();
 
-    if (data.ok) {
-      console.info(`[NANFLIX SHEETS] ← POST ${action} OK`);
-    } else {
-      console.warn(`[NANFLIX SHEETS] ← POST ${action} rechazado:`, data.error || data);
+    if (!data?.ok) {
+      console.warn(`[NANFLIX SHEETS] ← POST ${action} rechazado:`, data?.error || data);
     }
-
     return data;
   } catch (err) {
-    console.warn(`[NANFLIX SHEETS] Error de red en POST "${action}" (modo offline):`, err.message);
-    return { ok: false, offline: true, error: err.message };
+    const isTimeout = err?.name === "AbortError";
+    console.warn(
+      `[NANFLIX SHEETS] ${isTimeout ? "Timeout" : "Error de red"} en POST "${action}":`,
+      err.message
+    );
+    return {
+      ok: false,
+      offline: true,
+      timeout: isTimeout,
+      error: isTimeout ? "Tiempo de espera agotado con Google Sheets." : err.message
+    };
   }
 }
 
-/* Endpoints específicos de Identidad y Gamificación */
+/* ------------------------------------------------------------------------
+   ENDPOINTS DE CATÁLOGO P2P, IDENTIDAD Y GAMIFICACIÓN
+   ------------------------------------------------------------------------ */
+
+export const apiHealthCheck = () =>
+  gasGet("health");
+
+export const apiGetCatalogPointer = () =>
+  gasGet("getCatalogPointer");
+
 export const apiGetProfile = criteria =>
   gasGet("getProfile", criteria);
+
+export const apiGetLeaderboard = (limit = 10) =>
+  gasGet("getLeaderboard", { limit });
 
 export const apiProvisionSimple = (alias, email = "", userId = "") =>
   gasPost("provisionSimpleIdentity", { alias, email, userId });

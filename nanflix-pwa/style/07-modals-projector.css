@@ -1,0 +1,107 @@
+/* ==========================================================================
+   7. MODALES: SALA DE PROYECCIÓN & TAQUILLA NANO (XNO)
+   ubicacion: nanflix-pwa/style/07-modals-projector.css
+   ========================================================================== */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(10, 10, 10, 0.92);
+  z-index: 2000;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+}
+
+.modal-backdrop.open { display: flex; }
+
+.modal-box {
+  width: 100%;
+  max-width: 920px;
+  max-height: 92vh;
+  overflow-y: auto;
+  background: var(--bg-darkroom);
+  border: 3px solid var(--text-newsprint);
+  box-shadow: 8px 8px 0px var(--accent-red);
+  padding: 18px;
+}
+
+.modal-box--narrow { max-width: 640px; }
+
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 2px solid var(--tape-border);
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+}
+
+.modal-title {
+  font-family: var(--font-display);
+  font-size: 1.45rem;
+  text-transform: uppercase;
+}
+
+/* Pantalla de proyección: #projectorVideo prevalece sobre #projectorCanvas */
+.cinema-screen-wrap {
+  position: relative;
+  border: 3px solid var(--text-newsprint);
+  background: var(--bg-screen);
+  margin: 12px 0;
+  min-height: 280px;
+  overflow: hidden;
+}
+
+#projectorCanvas {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 280px;
+  display: block;
+}
+
+#projectorVideo,
+.projector-video {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  min-height: 280px;
+  max-height: 440px;
+  background: var(--bg-screen);
+  display: block;
+  object-fit: contain;
+}
+
+#projectorVideo:not([hidden]) ~ #projectorCanvas {
+  display: none !important;
+}
+
+.reel-frames-bar {
+  display: grid;
+  grid-template-columns: repeat(24, 1fr);
+  gap: 2px;
+  padding: 6px;
+  background: var(--bg-carbon);
+  border-top: 2px dashed var(--text-newsprint);
+  border-bottom: 2px dashed var(--text-newsprint);
+}
+
+.reel-frame { height: 12px; background: #262626; border: 1px solid #3c3c3c; }
+.reel-frame.exposed { background: var(--accent-burn); border-color: var(--text-newsprint); }
+
+.player-telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.telemetry-stats { font-size: 0.78rem; line-height: 1.5; }
+.split-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
+.topup-label { font-size: 0.75rem; margin-bottom: 8px; color: var(--accent-burn); }
+.topup-grid { margin-bottom: 16px; }
+.ledger-heading { font-size: 0.75rem; color: var(--text-muted); border-top: 1px dashed var(--tape-border); padding-top: 10px; }
+.ledger-list { max-height: 190px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }

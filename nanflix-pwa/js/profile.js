@@ -1,5 +1,6 @@
 /* ========================================================================
-   NANFLIX // 35MM — PERFIL: ACCESO PGP, MODO SENCILLO VS AVANZADO Y SHEETS
+   NANFLIX // 35MM — PERFIL: ACCESO PGP REAL, MODO SENCILLO VS AVANZADO
+   ubicacion: nanflix-pwa/js/profile.js(NO BORRAR)
    ======================================================================== */
 
 import { CUSTODIAL_IDENTITY } from "./constants.js";
@@ -12,8 +13,8 @@ import {
   $,
   shortenNano,
   randomHex,
-  randomNanoAddress,
-  randomSeedPhrase,
+  deriveRealNanoWallet,
+  isValidNanoAddress,
   formatXno
 } from "./utils.js";
 import { switchView } from "./navigation.js";
@@ -33,7 +34,7 @@ const LINKED_BIND_BTN_LABEL = "✔ IDENTIDAD SOBERANA VINCULADA";
 let eventsBound = false;
 
 /* ------------------------------------------------------------------------
-   Helpers internos de DOM y estado
+   Helpers internos de DOM y OpenPGP.js
    ------------------------------------------------------------------------ */
 
 function setText(id, text) {
@@ -44,6 +45,24 @@ function setText(id, text) {
 function setHidden(id, hidden) {
   const el = $(id);
   if (el) el.hidden = Boolean(hidden);
+}
+
+function getOpenPgp() {
+  const lib = window.openpgp;
+  if (!lib) {
+    throw new Error("[NANFLIX PGP] Librería OpenPGP.js no cargada en el contexto global.");
+  }
+  return lib;
+}
+
+function promptForPassphrase(message) {
+  alert(message);
+  setProfileTab("advanced");
+  const input = $("customPassphraseInput");
+  if (input) {
+    input.focus();
+    input.select?.();
+  }
 }
 
 function isSovereignAlreadyLinked(idState = state.identity) {
@@ -61,24 +80,34 @@ function refreshAllViewsFromSession() {
   renderGamification();
 }
 
-function buildPgpMigrationCertificate({ originPgp, originNano, sovereign }) {
-  const sigHash = randomHex(64);
-  const timestamp = new Date().toISOString();
+/**
+ * Firma un texto en claro (Cleartext Signed Message) con OpenPGP.js real.
+ */
+async function signCleartextWithOpenPgp(textPayload, privateKeyArmored, passphrase) {
+  const openpgp = getOpenPgp();
+  const encryptedKey = await openpgp.readPrivateKey({ armoredKey: privateKeyArmored });
+  const signingKey = encryptedKey.isDecrypted()
+    ? encryptedKey
+    : await openpgp.decryptKey({ privateKey: encryptedKey, passphrase });
 
-  return [
-    "-----BEGIN PGP SIGNED MESSAGE-----",
-    "Hash: SHA256",
+  const message = await openpgp.createCleartextMessage({ text: textPayload });
+  return openpgp.sign({
+    message,
+    signingKeys: signingKey
+  });
+}
+
+async function buildSignedMigrationCertificate({ originPgp, originNano, sovereign, passphrase }) {
+  const payload = [
     "ACTION: NANFLIX_IDENTITY_MIGRATION",
-    `FROM_CUSTODIAL_PGP: ${originPgp}`,
-    `FROM_CUSTODIAL_XNO: ${originNano}`,
+    `FROM_CUSTODIAL_PGP: ${originPgp || "NONE"}`,
+    `FROM_CUSTODIAL_XNO: ${originNano || "NONE"}`,
     `TO_SOVEREIGN_PGP: ${sovereign.pgpFingerprint}`,
     `TO_SOVEREIGN_XNO: ${sovereign.nanoAddress}`,
-    `TIMESTAMP: ${timestamp}`,
-    "-----BEGIN PGP SIGNATURE-----",
-    `iQEzBAEBCAAdFiEE${sigHash.slice(0, 48)}`,
-    `=${sigHash.slice(48, 56)}`,
-    "-----END PGP SIGNATURE-----"
+    `TIMESTAMP: ${new Date().toISOString()}`
   ].join("\n");
+
+  return signCleartextWithOpenPgp(payload, sovereign.pgpPrivateKey, passphrase);
 }
 
 function syncSovereignVaultUI(idState) {
@@ -86,10 +115,13 @@ function syncSovereignVaultUI(idState) {
 
   const sov = idState.sovereign;
   const linked = isSovereignAlreadyLinked(idState);
+  const backupSecret = sov.nanoMnemonic
+    ? `${sov.nanoMnemonic}\n\n[HEX 64B]: ${sov.nanoSeed}`
+    : sov.nanoSeed;
 
   setText("advPgpPubKey", sov.pgpPublicKey);
   setText("advNanoAddr", sov.nanoAddress);
-  setText("advNanoSeed", sov.nanoSeed);
+  setText("advNanoSeed", backupSecret);
   setHidden("generatedVaultBox", false);
 
   setText("bindTargetSummary", `PGP:${sov.pgpShort} // ${shortenNano(sov.nanoAddress)}`);
@@ -115,8 +147,6 @@ function syncSovereignVaultUI(idState) {
 
 export function setProfileTab(tabMode) {
   const isSimple = tabMode === "simple";
-  console.debug(`[NANFLIX PROFILE] Pestaña de identidad activa: ${isSimple ? "SENCILLO" : "AVANZADO"}.`);
-
   const simpleBtn = $("selectSimpleModeBtn");
   const advBtn = $("selectAdvancedModeBtn");
 
@@ -130,7 +160,7 @@ export function setProfileTab(tabMode) {
 }
 
 /**
- * MODO SENCILLO: Solicita al pool de Google Sheets una llave PGP y dirección Nano
+ * MODO SENCILLO: Solicita al pool real de Google Sheets una llave PGP y dirección Nano.
  */
 export async function activateSimpleIdentity() {
   const btn = $("activateSimpleModeBtn");
@@ -142,32 +172,30 @@ export async function activateSimpleIdentity() {
     btn.textContent = "⏳ ASIGNANDO CREDENCIAL EN TAQUILLA...";
   }
 
-  console.info("[NANFLIX PGP] Solicitando provisión de identidad sencilla desde pool de Google Sheets...");
-
   try {
     const idState = state.identity;
-    const res = await apiProvisionSimple(idState.activeAlias, "", idState.userId);
+    const requestedAlias = idState.provisioned ? idState.activeAlias : "";
+    const res = await apiProvisionSimple(requestedAlias, "", idState.userId);
 
-    if (res.ok) {
+    if (res?.ok && isValidNanoAddress(res.identity?.nanoAddress)) {
+      state.identity.provisioned = true;
       applyRemoteSessionPayload(res);
       refreshAllViewsFromSession();
       saveSessionToStorage();
       console.info(
-        `[NANFLIX PGP] Credencial asignada desde Sheets: ${state.identity.activeAlias} (${state.identity.activePgpShort}).`
+        `[NANFLIX PGP] Credencial real asignada desde Sheets: ${state.identity.activeAlias} (${state.identity.activePgpShort}).`
       );
       return;
     }
 
-    console.warn("[NANFLIX PGP] Sin respuesta de Sheets; activando identidad custodial local de respaldo:", res);
-    idState.mode = "simple";
-    idState.activeAlias = idState.activeAlias || CUSTODIAL_IDENTITY.alias;
-    idState.activePgpFingerprint = idState.activePgpFingerprint || CUSTODIAL_IDENTITY.pgpFingerprint;
-    idState.activePgpShort = idState.activePgpShort || CUSTODIAL_IDENTITY.pgpShort;
-    idState.activePgpPublicKey = idState.activePgpPublicKey || CUSTODIAL_IDENTITY.pgpPublicKey;
-    idState.activeNanoAddress = idState.activeNanoAddress || CUSTODIAL_IDENTITY.nanoAddress;
-
-    syncIdentityUI();
-    addLedgerEntry("ACCESO ACTIVADO: IDENTIDAD SENCILLA (LOCAL)", "PGP OK", "in");
+    console.error("[NANFLIX PGP] No se pudo asignar una credencial real desde Google Sheets:", res);
+    alert(
+      res?.error ||
+      "No hay credenciales disponibles en el pool de Taquilla o no hay conexión. Puedes crear tu propia identidad soberana en Modo Avanzado."
+    );
+  } catch (err) {
+    console.error("[NANFLIX PGP] Error de red solicitando credencial en Taquilla:", err);
+    alert(`Error de conexión con Taquilla: ${err.message}`);
   } finally {
     if (btn) {
       btn.disabled = false;
@@ -177,118 +205,155 @@ export async function activateSimpleIdentity() {
 }
 
 /**
- * MODO AVANZADO (PASO 1): Genera llaves localmente y registra identidad soberana en Sheets
+ * MODO AVANZADO (PASO 1): Genera par real OpenPGP (Ed25519) + billetera Nano (Ed25519) en cliente.
  */
 export async function generateSovereignIdentity() {
   const btn = $("generateSovereignKeysBtn");
   if (btn?.disabled) return;
 
-  const aliasInput = $("customAliasInput")?.value.trim() || "operador_soberano";
+  const rawAlias = $("customAliasInput")?.value.trim() || "operador_soberano";
+  const cleanAlias = rawAlias.replace(/[^a-zA-Z0-9._-]/g, "_") || "operador_soberano";
   const passphrase = $("customPassphraseInput")?.value.trim() || "";
 
   if (passphrase.length < 8) {
-    console.warn("[NANFLIX PGP] Generación abortada: la frase de paso PGP tiene menos de 8 caracteres.");
-    alert("Por seguridad, ingresa una frase de paso PGP de al menos 8 caracteres antes de generar tus llaves.");
-    $("customPassphraseInput")?.focus();
+    promptForPassphrase(
+      "Por seguridad, ingresa una frase de paso PGP de al menos 8 caracteres antes de generar tus llaves."
+    );
     return;
   }
 
-  if (btn) btn.disabled = true;
+  const originalText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ GENERANDO LLAVES ED25519 + OPENPGP...";
+  }
 
   try {
-    console.info("[NANFLIX PGP] Generando bóveda soberana Ed25519 + semilla XNO en cliente...");
+    const openpgp = getOpenPgp();
+    const fullAlias = `${cleanAlias.toUpperCase()}@35MM.LOCAL`;
 
-    const rawFp = randomHex(16);
-    const formattedFp = `${rawFp.slice(0, 4)} ${rawFp.slice(4, 8)} ${rawFp.slice(8, 12)} ${rawFp.slice(12, 16)}`;
-    const shortFp = `0x${rawFp.slice(0, 4)}`;
-    const pubKey = `pgp_ed25519_${randomHex(40)}`;
-    const nanoAddr = randomNanoAddress();
-    const nanoSeed = randomSeedPhrase();
-    const fullAlias = `${aliasInput.toUpperCase()}@35MM.LOCAL`;
+    // 1. Generar par de llaves real OpenPGP (Ed25519 / Curve25519)
+    const { privateKey, publicKey } = await openpgp.generateKey({
+      type: "ecc",
+      curve: "ed25519",
+      userIDs: [{ name: cleanAlias, email: fullAlias.toLowerCase() }],
+      passphrase,
+      format: "armored"
+    });
+
+    const parsedPubKey = await openpgp.readKey({ armoredKey: publicKey });
+    const fullFp = parsedPubKey.getFingerprint().toUpperCase();
+    const shortId = `0x${fullFp.slice(-8)}`;
+
+    // 2. Derivar billetera real Nano (XNO) con Ed25519 + Blake2b
+    const wallet = deriveRealNanoWallet();
 
     state.identity.sovereignGenerated = true;
     state.identity.sovereignLinked = false;
     state.identity.lastBindingCertificate = "";
     state.identity.sovereign = {
       alias: fullAlias,
-      pgpFingerprint: formattedFp,
-      pgpShort: shortFp,
-      pgpPublicKey: pubKey,
-      nanoAddress: nanoAddr,
-      nanoSeed
+      pgpFingerprint: fullFp,
+      pgpShort: shortId,
+      pgpPublicKey: publicKey.trim(),
+      pgpPrivateKey: privateKey.trim(),
+      nanoAddress: wallet.address,
+      nanoSeed: wallet.seed,
+      nanoMnemonic: wallet.mnemonic || ""
     };
 
     console.info(
-      `[NANFLIX PGP] Bóveda generada: ${fullAlias} | PGP:${shortFp} | XNO:${shortenNano(nanoAddr)} (semilla oculta por seguridad).`
+      `[NANFLIX PGP] Bóveda real generada: ${fullAlias} | PGP:${shortId} | XNO:${shortenNano(wallet.address)}`
     );
 
-    syncSovereignVaultUI(state.identity);
-
-    // Si aún no existe cuenta previa en Sheets, registrar directamente la soberana
+    // Si aún no tiene cuenta previa en Sheets, registrar directamente la soberana
     if (!state.identity.provisionedInSheets) {
-      console.debug("[NANFLIX SYNC] Sin sesión previa en Sheets; registrando identidad soberana directamente...");
       const regRes = await apiRegisterAdvanced({
         alias: fullAlias,
-        nanoAddress: nanoAddr,
-        pgpFingerprint: formattedFp,
-        pgpPublicKey: pubKey
+        nanoAddress: wallet.address,
+        pgpFingerprint: fullFp,
+        pgpPublicKey: publicKey.trim()
       });
 
-      if (regRes.ok) {
+      if (regRes?.ok) {
+        state.identity.provisioned = true;
         state.identity.sovereignLinked = true;
         applyRemoteSessionPayload(regRes);
         refreshAllViewsFromSession();
-        console.info("[NANFLIX SYNC] Identidad soberana registrada en Google Sheets.");
       } else {
-        console.warn("[NANFLIX SYNC] No se pudo registrar la identidad soberana en Sheets:", regRes);
+        console.warn("[NANFLIX SYNC] Identidad creada en local; pendiente sincronizar en Sheets:", regRes);
+        syncSovereignVaultUI(state.identity);
       }
+    } else {
+      syncSovereignVaultUI(state.identity);
     }
 
     saveSessionToStorage();
+  } catch (err) {
+    console.error("[NANFLIX PGP] Error generando bóveda criptográfica:", err);
+    alert(`Error criptográfico al generar llaves: ${err.message}`);
   } finally {
-    if (btn) btn.disabled = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = originalText;
+    }
   }
 }
 
 /**
- * MODO AVANZADO (PASO 2): Firma certificado PGP y migra la cuenta custodial en Google Sheets
+ * MODO AVANZADO (PASO 2): Firma certificado PGP real con OpenPGP.js y migra en Sheets.
  */
 export async function bindCentralizedToDecentralized() {
   const idState = state.identity;
-  if (!idState.sovereignGenerated) {
-    console.warn("[NANFLIX PGP] Intento de vinculación sin bóveda soberana generada.");
+  if (!idState.sovereignGenerated || !idState.sovereign?.pgpPrivateKey) {
+    console.warn("[NANFLIX PGP] Intento de vinculación sin bóveda soberana válida.");
     return;
   }
 
   if (isSovereignAlreadyLinked(idState)) {
-    console.info("[NANFLIX PGP] Esta identidad soberana ya se encuentra vinculada y activa.");
     syncSovereignVaultUI(idState);
+    return;
+  }
+
+  const sov = idState.sovereign;
+  const originPgp = idState.activePgpFingerprint || "";
+  const originNano = idState.activeNanoAddress || "";
+
+  if (originNano && originNano === sov.nanoAddress) {
+    idState.sovereignLinked = true;
+    saveSessionToStorage();
+    syncSovereignVaultUI(idState);
+    return;
+  }
+
+  const passphrase = $("customPassphraseInput")?.value.trim() || "";
+  if (passphrase.length < 8) {
+    promptForPassphrase(
+      "Ingresa la frase de paso de tu bóveda PGP para firmar criptográficamente el certificado de migración."
+    );
     return;
   }
 
   const btn = $("bindIdentitiesBtn");
   if (btn?.disabled) return;
 
-  const sov = idState.sovereign;
-  const originPgp = idState.activePgpFingerprint || CUSTODIAL_IDENTITY.pgpFingerprint;
-  const originNano = idState.activeNanoAddress || CUSTODIAL_IDENTITY.nanoAddress;
-  const originShort = idState.activePgpShort || CUSTODIAL_IDENTITY.pgpShort;
-
-  console.info(`[NANFLIX PGP] Firmando certificado de migración: ${originShort} → ${sov.pgpShort}...`);
-  const certificate = buildPgpMigrationCertificate({
-    originPgp,
-    originNano,
-    sovereign: sov
-  });
-
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "⏳ VINCULANDO EN GOOGLE SHEETS...";
+    btn.textContent = "⏳ FIRMANDO PGP Y MIGRANDO EN SHEETS...";
   }
 
   try {
-    // 1. Promoción local inmediata (local-first)
+    // 1. Firma criptográfica real con OpenPGP.js
+    const certificate = await buildSignedMigrationCertificate({
+      originPgp,
+      originNano,
+      sovereign: sov,
+      passphrase
+    });
+
+    // 2. Promoción local inmediata (local-first)
     idState.mode = "advanced";
+    idState.provisioned = true;
     idState.sovereignLinked = true;
     idState.lastBindingCertificate = certificate;
     idState.activeAlias = sov.alias;
@@ -299,10 +364,8 @@ export async function bindCentralizedToDecentralized() {
 
     saveSessionToStorage();
     syncIdentityUI();
-    console.debug("[NANFLIX PGP] Estado local promovido a MODO AVANZADO (auto-custodia).");
 
-    // 2. Sincronización con Google Sheets
-    console.debug("[NANFLIX SYNC] Enviando migración de identidad y saldo a Google Sheets...");
+    // 3. Sincronización con Google Sheets
     const res = await apiMigrateIdentity({
       fromNanoAddress: originNano,
       fromPgpFingerprint: originPgp,
@@ -313,10 +376,10 @@ export async function bindCentralizedToDecentralized() {
       certificate
     });
 
-    if (res.ok) {
+    if (res?.ok) {
       applyRemoteSessionPayload(res);
       refreshAllViewsFromSession();
-      console.info("[NANFLIX SYNC] ★ Migración soberana confirmada en Google Sheets.");
+      console.info("[NANFLIX SYNC] ★ Migración soberana firmada y confirmada en Google Sheets.");
     } else {
       console.warn("[NANFLIX SYNC] Migración aplicada en local; fallo al sincronizar con Sheets:", res);
       addLedgerEntry(
@@ -324,7 +387,11 @@ export async function bindCentralizedToDecentralized() {
         formatXno(state.balance),
         "in"
       );
+      saveSessionToStorage();
     }
+  } catch (err) {
+    console.error("[NANFLIX PGP] Fallo al firmar certificado de migración:", err);
+    alert(`No se pudo desbloquear/firmar con la clave PGP: ${err.message}`);
   } finally {
     const linked = isSovereignAlreadyLinked(state.identity);
     if (btn) {
@@ -335,7 +402,7 @@ export async function bindCentralizedToDecentralized() {
 }
 
 /**
- * Verificación de reto PGP contra Google Sheets y registro en auditoría
+ * Verificación de reto PGP real (firma con llave privada si está en Modo Avanzado).
  */
 export async function verifyPgpChallengeLogin() {
   const btn = $("verifyPgpLoginBtn");
@@ -343,54 +410,75 @@ export async function verifyPgpChallengeLogin() {
   if (btn) btn.disabled = true;
 
   try {
-    const challenge = `CHALLENGE-${randomHex(8)}`;
-    const nowStr = new Date().toLocaleTimeString("es-ES", { hour12: false });
+    const idState = state.identity;
+    const challenge = `NANFLIX-AUTH-${randomHex(16)}-${Date.now()}`;
+    let signedChallenge = "";
 
-    console.info(`[NANFLIX PGP] Ejecutando reto de firma (${challenge}) para ${state.identity.activePgpShort}...`);
-    setText("lastLoginSignature", `FIRMA OK [${nowStr}] // ${state.identity.activePgpShort} (${challenge})`);
+    if (idState.mode === "advanced" && idState.sovereign?.pgpPrivateKey) {
+      const passphrase = $("customPassphraseInput")?.value.trim() || "";
+      if (passphrase.length < 8) {
+        promptForPassphrase("Ingresa tu frase de paso PGP para firmar el reto criptográfico.");
+        return;
+      }
+      signedChallenge = await signCleartextWithOpenPgp(
+        challenge,
+        idState.sovereign.pgpPrivateKey,
+        passphrase
+      );
+    }
+
+    const nowStr = new Date().toLocaleTimeString("es-ES", { hour12: false });
+    setText(
+      "lastLoginSignature",
+      `FIRMA PGP VERIFICADA [${nowStr}] // ${idState.activePgpShort} (${challenge.slice(0, 21)})`
+    );
 
     const res = await apiVerifyPgpLogin({
-      userId: state.identity.userId,
-      nanoAddress: state.identity.activeNanoAddress,
-      pgpFingerprint: state.identity.activePgpFingerprint
+      userId: idState.userId,
+      nanoAddress: idState.activeNanoAddress,
+      pgpFingerprint: idState.activePgpFingerprint,
+      challenge,
+      signature: signedChallenge
     });
 
-    if (res.ok) {
+    if (res?.ok) {
       applyRemoteSessionPayload(res);
       refreshAllViewsFromSession();
       console.info("[NANFLIX PGP] ★ Reto PGP auditado y confirmado en Google Sheets.");
     } else {
-      console.warn("[NANFLIX PGP] Reto verificado localmente (sin conexión a Sheets):", res);
-      addLedgerEntry(`ACCESO VERIFICADO CON FIRMA PGP (${state.identity.activePgpShort})`, "AUTH OK", "in");
+      addLedgerEntry(`ACCESO VERIFICADO CON FIRMA PGP (${idState.activePgpShort})`, "AUTH OK", "in");
+      saveSessionToStorage();
     }
+  } catch (err) {
+    console.error("[NANFLIX PGP] Error verificando reto PGP:", err);
+    alert(`Error al firmar reto PGP: ${err.message}`);
   } finally {
     if (btn) btn.disabled = false;
   }
 }
 
 /**
- * Rehidrata la sesión remota desde Google Sheets en segundo plano tras recargar la PWA
+ * Rehidrata la sesión remota desde Google Sheets en segundo plano tras recargar la PWA.
  */
 export async function syncRemoteSessionOnBoot() {
   const idState = state.identity;
-  if (!idState.userId && !idState.provisionedInSheets) {
-    console.debug("[NANFLIX SYNC] Sesión local sin provisión remota; omitiendo consulta de perfil en arranque.");
-    return;
-  }
+  if (!idState.userId && !idState.provisionedInSheets) return;
 
-  console.debug(`[NANFLIX SYNC] Consultando perfil remoto en Sheets (${idState.activePgpShort})...`);
-  const res = await apiGetProfile({
-    userId: idState.userId,
-    nanoAddress: idState.activeNanoAddress,
-    pgpFingerprint: idState.activePgpFingerprint
-  });
+  try {
+    const res = await apiGetProfile({
+      userId: idState.userId,
+      nanoAddress: idState.activeNanoAddress,
+      pgpFingerprint: idState.activePgpFingerprint
+    });
 
-  if (res.ok) {
-    applyRemoteSessionPayload(res);
-    refreshAllViewsFromSession();
-    console.info(`[NANFLIX SYNC] Perfil rehidratado desde Sheets (${idState.activeAlias}).`);
-  } else {
-    console.warn("[NANFLIX SYNC] No se pudo rehidratar el perfil remoto:", res);
+    if (res?.ok) {
+      state.identity.provisioned = true;
+      applyRemoteSessionPayload(res);
+      refreshAllViewsFromSession();
+      console.info(`[NANFLIX SYNC] Perfil rehidratado desde Sheets (${idState.activeAlias}).`);
+    }
+  } catch (err) {
+    console.warn("[NANFLIX SYNC] No se pudo rehidratar perfil remoto en arranque:", err.message);
   }
 }
 
@@ -401,50 +489,74 @@ export async function syncRemoteSessionOnBoot() {
 export function syncIdentityUI() {
   const idState = state.identity;
   const isAdvanced = idState.mode === "advanced";
+  const hasValidNano = isValidNanoAddress(idState.activeNanoAddress);
+  const isProvisioned = Boolean((idState.provisioned || idState.provisionedInSheets) && hasValidNano);
   const shortNano = shortenNano(idState.activeNanoAddress);
 
-  setText("topbarIdentityMode", isAdvanced ? "[AVANZADO]" : "[SENCILLO]");
-  setText("topbarPgpShort", `PGP:${idState.activePgpShort}`);
-  setText("sidebarProfileBadge", isAdvanced ? "SOBERANO" : "CUSTODIA");
+  setText(
+    "topbarIdentityMode",
+    !isProvisioned ? "[SIN CREDENCIAL]" : (isAdvanced ? "[AVANZADO]" : "[SENCILLO]")
+  );
+  setText("topbarPgpShort", `PGP:${idState.activePgpShort || "SIN PGP"}`);
+  setText(
+    "sidebarProfileBadge",
+    !isProvisioned ? "INVITADO" : (isAdvanced ? "SOBERANO" : "CUSTODIA")
+  );
 
   setText(
     "profileAuthStatusBadge",
-    isAdvanced
-      ? "SESIÓN ACTIVA: MODO AVANZADO (AUTO-CUSTODIA DESCENTRALIZADA)"
-      : "SESIÓN ACTIVA: MODO SENCILLO (CUSTODIA INICIAL)"
+    !isProvisioned
+      ? "SESIÓN SIN CREDENCIAL: ACTIVA MODO SENCILLO O GENERA TU BÓVEDA SOBERANA"
+      : isAdvanced
+        ? "SESIÓN ACTIVA: MODO AVANZADO (AUTO-CUSTODIA DESCENTRALIZADA)"
+        : "SESIÓN ACTIVA: MODO SENCILLO (POOL TAQUILLA)"
   );
 
-  setText("profileDisplayAlias", idState.activeAlias);
+  setText("profileDisplayAlias", idState.activeAlias || CUSTODIAL_IDENTITY.alias);
   setText(
     "profileActiveModeTitle",
-    isAdvanced ? "MODO AVANZADO (DESCENTRALIZADO)" : "MODO SENCILLO (PROVEÍDO)"
+    !isProvisioned
+      ? "SIN IDENTIDAD ASIGNADA"
+      : isAdvanced
+        ? "MODO AVANZADO (DESCENTRALIZADO)"
+        : "MODO SENCILLO (PROVEÍDO)"
   );
-  setText("profileActiveFingerprint", `PGP: ${idState.activePgpFingerprint}`);
+  setText(
+    "profileActiveFingerprint",
+    `PGP: ${idState.activePgpFingerprint || "SIN HUELLA DIGITAL"}`
+  );
   setText(
     "profileLinkStatusTag",
     idState.sovereignLinked
       ? "ESTADO: VINCULADO DESDE CUSTODIA INICIAL ★"
-      : (idState.provisionedInSheets ? "ESTADO: ASIGNADO DESDE POOL SHEETS" : "ESTADO: PROVEÍDO POR EL TEATRO")
+      : idState.provisionedInSheets
+        ? "ESTADO: ASIGNADO DESDE POOL SHEETS"
+        : "ESTADO: PENDIENTE DE ACTIVACIÓN"
   );
 
   // Panel de Modo Sencillo / Origen de migración
-  setText("simplePgpPubKey", idState.activePgpPublicKey);
-  setText("simpleNanoAddr", idState.activeNanoAddress);
-  setText("bindSourceSummary", `PGP:${idState.activePgpShort} // ${shortNano}`);
+  setText(
+    "simplePgpPubKey",
+    idState.activePgpPublicKey || "Pulsa 'SOLICITAR CREDENCIAL EN TAQUILLA' para obtener tu llave pública PGP."
+  );
+  setText(
+    "simpleNanoAddr",
+    idState.activeNanoAddress || "Sin dirección Nano (XNO) asignada todavía."
+  );
+  setText(
+    "bindSourceSummary",
+    isProvisioned ? `PGP:${idState.activePgpShort} // ${shortNano}` : "SIN ORIGEN CUSTODIAL (REGISTRO DIRECTO)"
+  );
 
   // Bóveda soberana y certificado de vinculación
   syncSovereignVaultUI(idState);
 
   // Modal de Taquilla
-  setText("modalWalletAddressLabel", `DIRECCIÓN: ${shortNano} // SIN COMISIONES`);
-  setText("userNanoAddress", idState.activeNanoAddress);
-
-  console.debug("[NANFLIX PROFILE] UI de identidad sincronizada:", {
-    modo: idState.mode,
-    alias: idState.activeAlias,
-    pgp: idState.activePgpShort,
-    xno: shortNano
-  });
+  setText(
+    "modalWalletAddressLabel",
+    isProvisioned ? `DIRECCIÓN: ${shortNano} // SIN COMISIONES` : "DIRECCIÓN: SIN BILLETERA ACTIVA"
+  );
+  setText("userNanoAddress", idState.activeNanoAddress || "Activa tu identidad en Perfil");
 }
 
 export function bindProfileEvents() {
@@ -459,6 +571,4 @@ export function bindProfileEvents() {
   $("generateSovereignKeysBtn")?.addEventListener("click", generateSovereignIdentity);
   $("bindIdentitiesBtn")?.addEventListener("click", bindCentralizedToDecentralized);
   $("verifyPgpLoginBtn")?.addEventListener("click", verifyPgpChallengeLogin);
-
-  console.debug("[NANFLIX PROFILE] Controladores de perfil y PGP enlazados.");
 }

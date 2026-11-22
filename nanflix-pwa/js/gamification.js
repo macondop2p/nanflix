@@ -1,22 +1,37 @@
 /* ========================================================================
-   NANFLIX // 35MM — GAMIFICACIÓN: MÉRITOS DE SALA Y SINCRONIZACIÓN SHEETS
+   NANFLIX // 35MM — GAMIFICACIÓN: MÉRITOS DE SALA, P2P Y SINCRONIZACIÓN
+   ubicacion: nanflix-pwa/js/gamification.js(NO BORRAR)
    ======================================================================== */
 
-import { CATALOG, PLAYER_RANKS } from "./constants.js";
+import { PLAYER_RANKS } from "./constants.js";
 import {
   state,
   saveSessionToStorage,
   applyRemoteSessionPayload
 } from "./state.js";
-import { $, formatXno, copyToClipboard } from "./utils.js";
+import { $, formatXno, copyToClipboard, isValidNanoAddress } from "./utils.js";
 import { getDeviceProfile } from "./navigation.js";
+import { getCatalogItems, getFilmById } from "./catalog.js";
 import {
   updateBalancesUI,
   addLedgerEntry,
   renderLedger,
-  toggleBooth
+  toggleBooth,
+  syncOnChainNanoBalance
 } from "./taquilla.js";
 import { apiClaimMilestone, apiSyncGamification } from "./sheets-api.js";
+
+let eventsBound = false;
+let claimInFlight = false;
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 function getActiveCredentials() {
   return {
@@ -26,17 +41,35 @@ function getActiveCredentials() {
   };
 }
 
+function ensureProvisionedOperator() {
+  if (!state.identity?.provisioned || !isValidNanoAddress(state.identity.activeNanoAddress)) {
+    alert("Activa primero tu identidad PGP y dirección Nano (XNO) en [07] PERFIL para acumular méritos.");
+    return false;
+  }
+  return true;
+}
+
+/* ------------------------------------------------------------------------
+   1. SELECTOR DE BOBINAS MAGNÉTICAS REALES (VERIFICADAS POR PGP)
+   ------------------------------------------------------------------------ */
+
 export function initMagnetSelector() {
   const select = $("magnetFilmSelect");
-  if (!select) {
-    console.warn("[NANFLIX GAMIFICATION] Selector #magnetFilmSelect no encontrado en el DOM.");
+  if (!select) return;
+
+  const items = getCatalogItems();
+  if (!items.length) {
+    select.innerHTML = `<option value="">Sincronizando bobinas verificadas...</option>`;
+    select.disabled = true;
+    updateMagnetPreview();
     return;
   }
 
-  select.innerHTML = CATALOG.map(item =>
-    `<option value="${item.id}">${item.title} (${item.frame})</option>`
-  ).join("");
-  console.debug(`[NANFLIX GAMIFICATION] Selector magnético inicializado con ${CATALOG.length} bobinas.`);
+  select.disabled = false;
+  select.innerHTML = items
+    .map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.title)} (${escapeHtml(item.frame)})</option>`)
+    .join("");
+
   updateMagnetPreview();
 }
 
@@ -45,139 +78,169 @@ export function updateMagnetPreview() {
   const preview = $("magnetLinkPreview");
   if (!select || !preview) return;
 
-  const film = CATALOG.find(f => f.id === Number(select.value)) || CATALOG[0];
-  const slug = film.title.replace(/\s+/g, "_").toUpperCase();
-  const hash = `35mm00${film.id}nanflix98a7c6b5e4d3f2a1`;
-  preview.textContent = `magnet:?xt=urn:btih:${hash}&dn=${slug}&tr=wss%3A%2F%2Fcabina.nanflix.35mm`;
-  console.debug(`[NANFLIX P2P] Vista previa magnet actualizada para "${film.title}" (${film.frame}).`);
+  const items = getCatalogItems();
+  if (!items.length || !select.value) {
+    preview.textContent = "Esperando catálogo firmado por macondo-claves...";
+    return;
+  }
+
+  const film = getFilmById(select.value);
+  if (!film?.magnetURI) {
+    preview.textContent = "Bobina sin enlace magnético válido.";
+    return;
+  }
+
+  preview.textContent = film.magnetURI;
 }
+
+/* ------------------------------------------------------------------------
+   2. HITO 01: PROYECCIONISTA EN CABINA (ROLLOS ACTIVOS EN SEEDING)
+   ------------------------------------------------------------------------ */
 
 export async function changeBoothReels(delta) {
+  if (!ensureProvisionedOperator()) return;
+
   const g = state.gamification;
   const { targetReels } = getDeviceProfile();
-  const prevReels = g.activeReels;
-  g.activeReels = Math.max(0, Math.min(8, g.activeReels + delta));
+  const maxCatalogReels = Math.max(targetReels, getCatalogItems().length || 8);
 
-  console.info(`[NANFLIX GAMIFICATION] Rollos en cabina: ${prevReels} → ${g.activeReels} (meta: ${targetReels}).`);
+  g.activeReels = Math.max(0, Math.min(maxCatalogReels, g.activeReels + delta));
 
   if (g.activeReels > 0 && !state.boothActive) {
-    console.debug("[NANFLIX GAMIFICATION] Activando cabina automáticamente al cargar rollos.");
     toggleBooth(true);
+  } else if (g.activeReels === 0 && state.boothActive) {
+    toggleBooth(false);
   }
 
-  let unlockedNow = false;
-  if (g.activeReels >= targetReels && !g.projectionistRewardClaimed) {
-    g.projectionistRewardClaimed = true;
-    unlockedNow = true;
-    const bonus = 0.0400;
-    g.rewardsEarned += bonus;
-    state.balance += bonus;
-    updateBalancesUI();
-    addLedgerEntry(`MÉRITO PROYECCIONISTA (${targetReels} ROLLOS EN CABINA)`, `+${formatXno(bonus)}`, "in");
-    console.info(`[NANFLIX GAMIFICATION] ★ Hito PROYECCIONISTA desbloqueado (+${formatXno(bonus)}).`);
-  }
+  const reachedTargetNow = g.activeReels >= targetReels && !g.projectionistRewardClaimed;
 
   saveSessionToStorage();
   renderGamification();
 
-  // Sincronizar hito o conteo de rollos con Google Sheets
-  if (state.identity.provisionedInSheets) {
-    const creds = getActiveCredentials();
-    console.debug(
-      unlockedNow
-        ? "[NANFLIX SYNC] Reclamando hito PROJECTIONIST en Sheets..."
-        : "[NANFLIX SYNC] Sincronizando progreso de gamificación en Sheets..."
-    );
-
-    const res = unlockedNow
-      ? await apiClaimMilestone(creds, "PROJECTIONIST", {
-          targetReels,
-          activeReels: g.activeReels
-        })
-      : await apiSyncGamification(creds, state.balance, g);
-
-    if (res.ok) {
-      applyRemoteSessionPayload(res);
-      updateBalancesUI();
-      renderLedger();
-      renderGamification();
-      console.info("[NANFLIX SYNC] Estado de cabina sincronizado con Google Sheets.");
-    } else {
-      console.warn("[NANFLIX SYNC] No se pudo sincronizar el cambio de rollos en Sheets:", res);
+  if (!state.identity.provisionedInSheets) {
+    if (reachedTargetNow) {
+      alert("Vincula tu identidad con Taquilla (Google Sheets) en [07] PERFIL para reclamar el bono on-chain de Proyeccionista.");
     }
+    return;
+  }
+
+  const creds = getActiveCredentials();
+  const res = reachedTargetNow
+    ? await apiClaimMilestone(creds, "PROJECTIONIST", {
+        targetReels,
+        activeReels: g.activeReels
+      })
+    : await apiSyncGamification(creds, state.balance, g);
+
+  if (res.ok) {
+    applyRemoteSessionPayload(res);
+    updateBalancesUI();
+    renderLedger();
+    renderGamification();
+  } else if (reachedTargetNow) {
+    console.warn("[NANFLIX GAMIFICATION] No se pudo reclamar hito PROJECTIONIST en Sheets:", res);
   }
 }
 
+/* ------------------------------------------------------------------------
+   3. HITO 02: RECOLECCIÓN EN GRIFO NANO (VERIFICACIÓN ON-CHAIN + SHEETS)
+   ------------------------------------------------------------------------ */
+
 export async function claimFaucetReward() {
-  const g = state.gamification;
-  const reward = 0.0500;
-  g.faucetClaimedCount += 1;
-  g.rewardsEarned += reward;
-  state.balance += reward;
+  if (claimInFlight || !ensureProvisionedOperator()) return;
 
-  console.info(`[NANFLIX GAMIFICATION] ★ Recompensa Faucet reclamada (#${g.faucetClaimedCount}): +${formatXno(reward)}.`);
+  const btn = $("claimFaucetBtn");
+  const originalText = btn ? btn.textContent : "";
+  claimInFlight = true;
 
-  updateBalancesUI();
-  addLedgerEntry(`RECOLECCIÓN FAUCET NANO (#${g.faucetClaimedCount})`, `+${formatXno(reward)}`, "in");
-  saveSessionToStorage();
-  renderGamification();
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ VERIFICANDO EN RED NANO Y TAQUILLA...";
+  }
 
-  if (state.identity.provisionedInSheets) {
-    console.debug("[NANFLIX SYNC] Registrando hito FAUCET en Google Sheets...");
+  try {
+    // 1. Consultar y embolsar cualquier depósito real recibido desde nanodrop.io
+    await syncOnChainNanoBalance({ silent: true });
+
+    // 2. Validar y acreditar el hito de primer uso del Faucet en Google Sheets
+    if (!state.identity.provisionedInSheets) {
+      alert("Saldo on-chain sincronizado. Para reclamar el bono extra de sala (+0.0500 Ӿ), activa tu credencial en Taquilla.");
+      return;
+    }
+
     const res = await apiClaimMilestone(getActiveCredentials(), "FAUCET");
     if (res.ok) {
       applyRemoteSessionPayload(res);
       updateBalancesUI();
       renderLedger();
       renderGamification();
-      console.info("[NANFLIX SYNC] Hito FAUCET confirmado en Sheets.");
+      console.info("[NANFLIX GAMIFICATION] Hito FAUCET validado y acreditado por Taquilla.");
     } else {
-      console.warn("[NANFLIX SYNC] Error al registrar hito FAUCET en Sheets:", res);
+      alert(res.error || "No se pudo validar el reclamo del Faucet en este momento.");
+    }
+  } finally {
+    claimInFlight = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = originalText;
     }
   }
 }
 
+/* ------------------------------------------------------------------------
+   4. HITO 03: DISTRIBUIDOR CLANDESTINO (COMPARTIR MAGNET REAL)
+   ------------------------------------------------------------------------ */
+
 export async function shareMagnetLink() {
-  const magnetUrl = $("magnetLinkPreview")?.textContent || "";
+  if (claimInFlight || !ensureProvisionedOperator()) return;
+
+  const magnetUrl = $("magnetLinkPreview")?.textContent?.trim() || "";
+  if (!magnetUrl.startsWith("magnet:?xt=urn:btih:")) {
+    alert("Selecciona primero una bobina verificada de la cartelera para compartir su enlace magnético.");
+    return;
+  }
+
   const shareText = `Únete a la sala de cine 35mm en Nanflix con esta bobina magnética: ${magnetUrl}`;
 
   if (navigator.share) {
     try {
       await navigator.share({ title: "Nanflix 35mm // Bobina Magnética", text: shareText });
-      console.debug("[NANFLIX P2P] Enlace magnético compartido mediante Web Share API.");
     } catch (err) {
-      console.debug("[NANFLIX P2P] Web Share cancelado o no completado:", err?.message || err);
+      // Si el usuario cancela explícitamente el diálogo nativo, no registrar invitación
+      if (err?.name === "AbortError") return;
     }
   }
-  copyToClipboard(magnetUrl);
 
-  const g = state.gamification;
-  const referralBonus = 0.0250;
-  g.friendsInvited += 1;
-  g.rewardsEarned += referralBonus;
-  state.balance += referralBonus;
+  await copyToClipboard(magnetUrl);
 
-  console.info(`[NANFLIX GAMIFICATION] ★ Enlace magnético compartido (#${g.friendsInvited}): +${formatXno(referralBonus)}.`);
+  if (!state.identity.provisionedInSheets) {
+    addLedgerEntry("ENLACE MAGNÉTICO COPIADO PARA DISTRIBUCIÓN P2P", "MAGNET OK", "in");
+    return;
+  }
 
-  updateBalancesUI();
-  addLedgerEntry(`DISTRIBUIDOR: ENLACE MAGNÉTICO COMPARTIDO (#${g.friendsInvited})`, `+${formatXno(referralBonus)}`, "in");
-  saveSessionToStorage();
-  renderGamification();
+  claimInFlight = true;
+  try {
+    const res = await apiClaimMilestone(getActiveCredentials(), "DISTRIBUTOR", {
+      magnetUri: magnetUrl
+    });
 
-  if (state.identity.provisionedInSheets) {
-    console.debug("[NANFLIX SYNC] Registrando hito DISTRIBUTOR en Google Sheets...");
-    const res = await apiClaimMilestone(getActiveCredentials(), "DISTRIBUTOR");
     if (res.ok) {
       applyRemoteSessionPayload(res);
       updateBalancesUI();
       renderLedger();
       renderGamification();
-      console.info("[NANFLIX SYNC] Hito DISTRIBUTOR confirmado en Sheets.");
+      console.info("[NANFLIX GAMIFICATION] Hito DISTRIBUTOR confirmado en Taquilla.");
     } else {
-      console.warn("[NANFLIX SYNC] Error al registrar hito DISTRIBUTOR en Sheets:", res);
+      console.warn("[NANFLIX GAMIFICATION] Error validando DISTRIBUTOR en Sheets:", res);
     }
+  } finally {
+    claimInFlight = false;
   }
 }
+
+/* ------------------------------------------------------------------------
+   5. RENDERIZADO DE PROGRESO Y RANGO DE PROYECCIONISTA
+   ------------------------------------------------------------------------ */
 
 function renderCelluloidBar(elementId, ratio) {
   const container = $(elementId);
@@ -193,6 +256,12 @@ export function renderGamification() {
   const profile = getDeviceProfile();
   const target = profile.targetReels;
 
+  // Mantener sincronizado el selector de películas si el catálogo acaba de hidratarse
+  const select = $("magnetFilmSelect");
+  if (select && select.disabled && getCatalogItems().length > 0) {
+    initMagnetSelector();
+  }
+
   if ($("deviceCapacityBadge")) {
     $("deviceCapacityBadge").textContent =
       `DISPOSITIVO: ${profile.name} // CAPACIDAD CABINA: ${target} ROLLOS`;
@@ -204,7 +273,7 @@ export function renderGamification() {
 
   // Hito 1: Proyeccionista
   const projRatio = Math.min(1, g.activeReels / target);
-  const projDone = g.activeReels >= target;
+  const projDone = Boolean(g.projectionistRewardClaimed || g.activeReels >= target);
   if ($("activeReelsCount")) $("activeReelsCount").textContent = g.activeReels;
   if ($("targetReelsCount")) $("targetReelsCount").textContent = target;
   if ($("projPercentText")) $("projPercentText").textContent = `${Math.round(projRatio * 100)}%`;
@@ -237,12 +306,7 @@ export function renderGamification() {
 
   // Rango Global
   const completedCount = [projDone, faucetDone, distDone].filter(Boolean).length;
-  const prevRank = g.rank;
-  g.rank = PLAYER_RANKS[completedCount];
-
-  if (prevRank && prevRank !== g.rank) {
-    console.info(`[NANFLIX GAMIFICATION] Ascenso de rango: "${prevRank}" → "${g.rank}".`);
-  }
+  g.rank = PLAYER_RANKS[completedCount] || PLAYER_RANKS[0];
 
   if ($("playerRankTitle")) $("playerRankTitle").textContent = g.rank;
   if ($("sidebarRankBadge")) $("sidebarRankBadge").textContent = `NV.${completedCount + 1}`;
@@ -252,20 +316,17 @@ export function renderGamification() {
   if ($("gamificationRewardsTotal")) {
     $("gamificationRewardsTotal").textContent = formatXno(g.rewardsEarned);
   }
-
-  console.debug("[NANFLIX GAMIFICATION] Panel renderizado:", {
-    rango: g.rank,
-    hitos: `${completedCount}/3`,
-    recompensas: formatXno(g.rewardsEarned)
-  });
 }
 
 export function bindGamificationEvents() {
+  if (eventsBound) return;
+  eventsBound = true;
+
   $("magnetFilmSelect")?.addEventListener("change", updateMagnetPreview);
 
   $("copyFaucetNanoBtn")?.addEventListener("click", () => {
+    if (!ensureProvisionedOperator()) return;
     copyToClipboard(state.identity.activeNanoAddress);
-    console.info("[NANFLIX XNO] Dirección Nano copiada para Faucet:", state.identity.activeNanoAddress);
     alert("Dirección Nano activa copiada al portapapeles.");
   });
 
@@ -273,10 +334,8 @@ export function bindGamificationEvents() {
     state.gamification.faucetVisited = true;
     saveSessionToStorage();
     if ($("faucetStatusTag")) $("faucetStatusTag").textContent = "GRIFO ABIERTO";
-    console.info("[NANFLIX GAMIFICATION] Enlace externo de Faucet Nano abierto.");
   });
 
   $("claimFaucetBtn")?.addEventListener("click", claimFaucetReward);
   $("shareMagnetBtn")?.addEventListener("click", shareMagnetLink);
-  console.debug("[NANFLIX GAMIFICATION] Eventos de gamificación enlazados.");
 }

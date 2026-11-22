@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>NANFLIX ADMIN // CABINA DE CONTROL 35MM</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="libs/openpgp.min.js" defer></script>
+  <script src="libs/webtorrent.min.js" defer></script>
+</head>
+<body>
+  <!-- BARRA SUPERIOR DE TELEMETRÍA Y ACCIÓN MAESTRA -->
+  <header class="admin-topbar">
+    <div class="brand">
+      <span class="badge-red">CABINA MASTER 35MM</span>
+      <h1>NANFLIX // CONSOLA DE CARTELERA P2P</h1>
+    </div>
+
+    <div class="status-pills" role="status" aria-live="polite">
+      <span id="adminPgpStatus" class="pill pill-warn" title="Estado de llave privada macondo-claves">
+        PGP: SIN LLAVE (0x4CABCFB8)
+      </span>
+      <span id="sheetsStatus" class="pill pill-warn" title="Estado de secreto ADMIN_API_SECRET">
+        SHEETS API: SIN SECRETO
+      </span>
+      <span id="swarmStatus" class="pill" title="Estado del nodo WebTorrent">
+        SEEDER P2P: INACTIVO
+      </span>
+    </div>
+
+    <!-- BOTÓN ÚNICO DE ACTUALIZACIÓN COMPLETA -->
+    <div class="master-action-wrap">
+      <button
+        type="button"
+        id="masterPublishBtn"
+        class="btn btn-primary btn-master"
+        title="Valida, firma con PGP, siembra en WebTorrent y actualiza el puntero en Google Sheets en un solo paso">
+        ⚡ ACTUALIZAR Y PUBLICAR CATÁLOGO
+      </button>
+    </div>
+  </header>
+
+  <!-- BARRA DE PROGRESO DEL PIPELINE ÚNICO -->
+  <div id="publishPipelineBar" class="pipeline-bar" hidden>
+    <div class="pipeline-steps">
+      <span id="stepValidate" class="step">1. VALIDAR</span>
+      <span id="stepPgp" class="step">2. FIRMAR/CIFRAR PGP</span>
+      <span id="stepSeed" class="step">3. SEMBRAR P2P</span>
+      <span id="stepSheets" class="step">4. PUBLICAR SHEETS</span>
+    </div>
+    <span id="pipelineMessage" class="pipeline-msg">En espera...</span>
+  </div>
+
+  <!-- NAVEGACIÓN DE PESTAÑAS -->
+  <nav class="admin-tabs" role="tablist" aria-label="Secciones de administración">
+    <button type="button" role="tab" class="tab-btn active" data-tab="catalog" aria-selected="true">
+      🎞️ 1. BOBINAS Y CATÁLOGO (<span id="reelsCountBadge">0</span>)
+    </button>
+    <button type="button" role="tab" class="tab-btn" data-tab="settings" aria-selected="false">
+      🔐 2. CONFIGURACIÓN (PGP · NANO · APPS SCRIPT)
+    </button>
+    <button type="button" role="tab" class="tab-btn" data-tab="telemetry" aria-selected="false">
+      📡 3. ESTADO P2P Y CONSOLA
+    </button>
+  </nav>
+
+  <main class="admin-main">
+    <!-- =====================================================================
+         PESTAÑA 1: GESTIÓN VISUAL DE BOBINAS + JSON SINCRONIZADO
+         ===================================================================== -->
+    <section id="tab-catalog" class="tab-panel active" role="tabpanel">
+      <div class="toolbar-card">
+        <div class="toolbar-left">
+          <label class="inline-field">
+            <span>VERSIÓN</span>
+            <input type="text" id="catalogVersionInput" value="v1.0.1" placeholder="v1.0.1" />
+          </label>
+          <label class="inline-field">
+            <span>FILTRAR</span>
+            <input type="search" id="adminSearchReelInput" placeholder="Buscar por título, rollo o wallet..." />
+          </label>
+        </div>
+
+        <div class="btn-group">
+          <button type="button" id="pullRemoteCatalogBtn" class="btn btn-secondary" title="Descargar puntero vigente desde Sheets">
+            ⬇ CARGAR CATÁLOGO ACTUAL
+          </button>
+          <button type="button" id="openNewReelModalBtn" class="btn btn-primary">
+            + NUEVA BOBINA (VIDEO)
+          </button>
+        </div>
+      </div>
+
+      <div class="catalog-workspace">
+        <!-- LISTA VISUAL DE BOBINAS (CRUD) -->
+        <div class="card">
+          <div class="card-header">
+            <h2>CARTELERA DE BOBINAS ACTIVAS</h2>
+            <span class="hint-text">Edita, reordena o elimina rollos antes de publicar</span>
+          </div>
+          <div id="reelsVisualList" class="reels-list" aria-live="polite">
+            <!-- Renderizado dinámico por app.js -->
+          </div>
+        </div>
+
+        <!-- EDITOR JSON SINCRONIZADO EN VIVO -->
+        <div class="card">
+          <div class="card-header">
+            <h2>MANIFIESTO JSON (SINCRONIZADO)</h2>
+            <div class="btn-group">
+              <button type="button" id="formatJsonBtn" class="btn btn-secondary">FORMATEAR</button>
+              <button type="button" id="exportJsonBtn" class="btn btn-secondary">EXPORTAR .JSON</button>
+            </div>
+          </div>
+          <label class="sr-only" for="catalogJsonEditor">JSON de Cartelera</label>
+          <textarea
+            id="catalogJsonEditor"
+            rows="22"
+            spellcheck="false"
+            placeholder="[]"></textarea>
+          <div id="jsonSyntaxStatus" class="syntax-bar syntax-ok">✔ JSON válido y sincronizado con tarjetas</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         PESTAÑA 2: CONFIGURACIONES PGP, NANO Y APPS SCRIPT
+         ===================================================================== -->
+    <section id="tab-settings" class="tab-panel" role="tabpanel" hidden>
+      <div class="settings-grid">
+        <!-- BLOQUE A: SEGURIDAD Y FIRMA PGP -->
+        <article class="card">
+          <div class="card-header">
+            <h2>🔐 CREDENCIAL MAESTRA PGP (ADMINISTRADOR)</h2>
+            <label class="btn btn-secondary file-upload-btn">
+              📂 IMPORTAR .ASC
+              <input type="file" id="importPgpFileInput" accept=".asc,.pgp,.txt" hidden />
+            </label>
+          </div>
+
+          <label>
+            CLAVE PRIVADA PGP (macondo-claves · 0x4CABCFB8)
+            <textarea
+              id="adminPrivateKeyInput"
+              rows="6"
+              spellcheck="false"
+              placeholder="-----BEGIN PGP PRIVATE KEY BLOCK-----"></textarea>
+          </label>
+
+          <div class="form-row">
+            <label>
+              FRASE DE PASO PGP <small class="optional-tag">(OPCIONAL)</small>
+              <div class="password-wrap">
+                <input
+                  type="password"
+                  id="adminPassphraseInput"
+                  autocomplete="off"
+                  placeholder="Dejar vacío si la llave no tiene contraseña" />
+                <button type="button" class="btn-icon" data-toggle-pass="adminPassphraseInput" aria-label="Mostrar/ocultar frase de paso">
+                  👁
+                </button>
+              </div>
+            </label>
+
+            <label>
+              MODO DE SALIDA DEL CATÁLOGO
+              <select id="pgpModeSelect">
+                <option value="cleartext">FIRMADO CLEARTEXT (Lectura pública verificada)</option>
+                <option value="encrypted">FIRMADO + CIFRADO MULTIDESTINATARIO (Solo usuarios PGP)</option>
+              </select>
+            </label>
+          </div>
+
+          <p class="security-note">
+            La clave privada y la frase de paso permanecen exclusivamente en la memoria volátil de este navegador y nunca se envían a Google Sheets.
+          </p>
+        </article>
+
+        <!-- BLOQUE B: GOOGLE APPS SCRIPT (PUNTERO DE CATÁLOGO) -->
+        <article class="card">
+          <div class="card-header">
+            <h2>📊 BACKEND GOOGLE APPS SCRIPT</h2>
+          </div>
+
+          <label>
+            ENDPOINT WEB APP (/exec)
+            <input
+              type="url"
+              id="sheetsEndpointInput"
+              placeholder="https://script.google.com/macros/s/.../exec" />
+          </label>
+
+          <label>
+            ADMIN_API_SECRET (ScriptProperties)
+            <div class="password-wrap">
+              <input
+                type="password"
+                id="adminApiSecretInput"
+                autocomplete="off"
+                placeholder="Secreto configurado en Apps Script" />
+              <button type="button" class="btn-icon" data-toggle-pass="adminApiSecretInput" aria-label="Mostrar/ocultar secreto">
+                👁
+              </button>
+            </div>
+          </label>
+
+          <label class="checkbox-line">
+            <input type="checkbox" id="rememberInSessionCheck" checked />
+            <span>Recordar credenciales en esta pestaña (<code>sessionStorage</code>, se borra al cerrar)</span>
+          </label>
+
+          <div class="btn-group">
+            <button type="button" id="testSheetsConnectionBtn" class="btn btn-secondary">
+              🔌 PROBAR CONEXIÓN SHEETS
+            </button>
+            <button type="button" id="clearSecretsBtn" class="btn btn-danger">
+              🧹 LIMPIAR CREDENCIALES EN RAM
+            </button>
+          </div>
+        </article>
+
+        <!-- BLOQUE C: RED NANO (XNO) Y NODO DEDICADO -->
+        <article class="card card-full">
+          <div class="card-header">
+            <h2>Ӿ ECONOMÍA NANO (XNO) Y NODO DEDICADO P2P</h2>
+            <button type="button" id="saveNetworkConfigBtn" class="btn btn-secondary">
+              💾 GUARDAR PARÁMETROS DE RED
+            </button>
+          </div>
+
+          <div class="form-row-3">
+            <label>
+              WALLET RECOLECTORA DEL TEATRO (10%)
+              <input
+                type="text"
+                id="theaterWalletInput"
+                placeholder="nano_1..." />
+            </label>
+
+            <label>
+              TARIFA POR BLOQUE DE 16 KB (XNO)
+              <input
+                type="number"
+                id="pricePerChunkInput"
+                step="0.0000000001"
+                min="0"
+                value="0.0000000001" />
+            </label>
+
+            <label>
+              NODO RPC NANO PRIMARIO
+              <input
+                type="url"
+                id="nanoRpcUrlInput"
+                value="http://127.0.0.1:7076" />
+            </label>
+          </div>
+
+          <div class="form-row">
+            <label>
+              TRACKER WEBSOCKET DEL NODO DEDICADO
+              <input
+                type="text"
+                id="dedicatedTrackerInput"
+                value="ws://localhost:8000" />
+            </label>
+
+            <label>
+              API HTTP SEEDER DEDICADO (INSPECCIÓN DE CHUNKS)
+              <input
+                type="url"
+                id="dedicatedSeederApiInput"
+                value="http://127.0.0.1:9000/api" />
+            </label>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         PESTAÑA 3: TELEMETRÍA P2P, ARTEFACTO FIRMADO Y CONSOLA
+         ===================================================================== -->
+    <section id="tab-telemetry" class="tab-panel" role="tabpanel" hidden>
+      <div class="card">
+        <div class="card-header">
+          <h2>📡 ÚLTIMO CATÁLOGO FIRMADO Y SEMBRADO (catalog.json.pgp)</h2>
+          <button type="button" id="downloadPgpBtn" class="btn btn-secondary" disabled>
+            ⬇ DESCARGAR catalog.json.pgp
+          </button>
+        </div>
+
+        <div id="outputBox" class="output-box">
+          <div class="meta-line"><strong>VERSIÓN ACTIVA:</strong> <code id="outVersion">—</code></div>
+          <div class="meta-line"><strong>SHA-256:</strong> <code id="outSha256">—</code></div>
+          <div class="meta-line">
+            <strong>MAGNET PUNTERO:</strong>
+            <code id="outMagnet">—</code>
+            <button type="button" id="copyMagnetBtn" class="btn-mini" hidden>COPIAR</button>
+          </div>
+          <div class="meta-line"><strong>PEERS / SEEDING:</strong> <span id="outSeedingInfo">Sin siembra activa aún.</span></div>
+
+          <label>
+            CONTENIDO FIRMADO / CIFRADO (catalog.json.pgp)
+            <textarea id="pgpOutputPreview" rows="10" readonly placeholder="Aquí aparecerá el bloque PGP generado tras pulsar ACTUALIZAR Y PUBLICAR..."></textarea>
+          </label>
+        </div>
+
+        <h3>REGISTRO DE CABINA</h3>
+        <pre id="adminConsoleLog" class="console-log">[ADMIN] Cabina inicializada. Configura PGP/Sheets o edita tus bobinas y pulsa ACTUALIZAR.</pre>
+      </div>
+    </section>
+  </main>
+
+  <!-- =====================================================================
+       MODAL DE CREACIÓN / EDICIÓN DE BOBINA (VIDEO O SERIE)
+       ===================================================================== -->
+  <dialog id="reelEditorModal" class="admin-modal">
+    <form id="reelEditorForm" method="dialog" class="modal-card">
+      <div class="card-header">
+        <h2 id="reelModalTitle">NUEVA BOBINA 35MM</h2>
+        <button type="button" id="closeReelModalBtn" class="btn-icon" aria-label="Cerrar">✕</button>
+      </div>
+
+      <input type="hidden" id="reelIndexInput" value="-1" />
+
+      <div class="form-row-3">
+        <label>
+          TÍTULO DE LA OBRA *
+          <input type="text" id="reelTitleInput" required placeholder="Ej. LA ÚLTIMA BOBINA DE MEDIANOCHE" />
+        </label>
+        <label>
+          CÓDIGO DE ROLLO
+          <input type="text" id="reelFrameInput" placeholder="ROLLO 01A // 35MM" />
+        </label>
+        <label>
+          TIPO / GÉNERO
+          <div class="split-inputs">
+            <select id="reelTypeSelect">
+              <option value="peliculas">PELÍCULA</option>
+              <option value="series">SERIE</option>
+            </select>
+            <input type="text" id="reelGenreInput" value="NOIR" placeholder="NOIR / SCI-FI" />
+          </div>
+        </label>
+      </div>
+
+      <label>
+        ENLACE MAGNÉTICO DEL VIDEO (magnetURI) *
+        <div class="input-with-action">
+          <input
+            type="text"
+            id="reelMagnetInput"
+            required
+            placeholder="magnet:?xt=urn:btih:..." />
+          <button type="button" id="inspectMagnetChunksBtn" class="btn btn-secondary">
+            🔍 CALCULAR CHUNKS Y PRECIO
+          </button>
+        </div>
+      </label>
+
+      <div class="form-row-3">
+        <label>
+          MODO DE LICENCIA (REPARTO)
+          <select id="reelLicenseSelect">
+            <option value="COMMUNITY_EXCLUSIVE">AUTOR EXCLUSIVO (60% Autor · 30% Proy. · 10% Teatro)</option>
+            <option value="COMMUNITY_FREE">LIBRE EN RED (0% Autor · 90% Proy. · 10% Teatro)</option>
+          </select>
+        </label>
+
+        <label>
+          WALLET NANO DEL CREADOR (creatorWallet)
+          <input
+            type="text"
+            id="reelCreatorWalletInput"
+            placeholder="nano_1... o nano_3..." />
+        </label>
+
+        <label>
+          TARIFA VISIBLE (Ӿ / MIN)
+          <input
+            type="number"
+            id="reelRatePerMinInput"
+            step="0.0001"
+            min="0"
+            value="0.0120" />
+        </label>
+      </div>
+
+      <div class="form-row-3">
+        <label>
+          AÑO
+          <input type="text" id="reelYearInput" value="2026" />
+        </label>
+        <label>
+          DURACIÓN
+          <input type="text" id="reelDurationInput" value="95 MIN" />
+        </label>
+        <label>
+          CHUNKS 16 KB DETECTADOS
+          <input type="number" id="reelChunksInput" readonly value="0" />
+        </label>
+      </div>
+
+      <label>
+        SINOPSIS
+        <textarea id="reelSynopsisInput" rows="2" placeholder="Sinopsis breve para la cartelera..."></textarea>
+      </label>
+
+      <div class="modal-footer">
+        <button type="button" id="cancelReelModalBtn" class="btn btn-secondary">CANCELAR</button>
+        <button type="submit" class="btn btn-primary">💾 GUARDAR BOBINA EN CATÁLOGO</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

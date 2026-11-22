@@ -1,0 +1,182 @@
+/* ==========================================================================
+   4. CONTENEDOR PRINCIPAL, CARTELERA & TIRAS DE CELULOIDE
+   ubicacion: nanflix-pwa/style/04-catalog-cards.css
+   ========================================================================== */
+.app-main {
+  margin-top: var(--topbar-h);
+  margin-left: var(--sidebar-w);
+  margin-bottom: var(--bottombar-h);
+  padding: 18px 20px 36px;
+  min-height: calc(100vh - var(--topbar-h) - var(--bottombar-h));
+}
+
+.hero-marquee,
+.gamification-banner,
+.profile-hero-banner {
+  position: relative;
+  border: 2px solid var(--text-newsprint);
+  background:
+    linear-gradient(95deg, rgba(13,13,13,0.96) 35%, rgba(24,24,24,0.78) 100%),
+    repeating-linear-gradient(-45deg, #1b1715 0px, #1b1715 12px, #251313 12px, #251313 24px);
+  box-shadow: 6px 6px 0px var(--accent-red);
+  padding: 20px;
+  margin-bottom: 22px;
+  display: grid;
+  grid-template-columns: 1.45fr 1fr;
+  gap: 20px;
+  align-items: center;
+}
+
+.hero-title {
+  font-family: var(--font-display);
+  font-size: clamp(1.75rem, 3.2vw, 2.85rem);
+  line-height: 0.96;
+  text-transform: uppercase;
+  transform: rotate(-0.5deg);
+  margin: 8px 0 12px;
+  text-shadow: 3px 3px 0px var(--accent-red);
+}
+
+.hero-title--compact {
+  font-size: clamp(1.35rem, 2.3vw, 2rem);
+}
+
+.hero-synopsis {
+  font-size: 0.84rem;
+  line-height: 1.5;
+  max-width: 60ch;
+}
+
+.hero-meta,
+.hero-actions,
+.filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.hero-actions { margin-top: 14px; gap: 12px; }
+
+.meta-tag {
+  border: 1px solid var(--tape-border);
+  background: var(--bg-carbon);
+  padding: 3px 7px;
+  font-size: 0.72rem;
+}
+
+.meta-tag--burn {
+  border-color: var(--accent-burn);
+  color: var(--accent-burn);
+}
+
+.handbill-box {
+  border: 2px dashed var(--tape-border);
+  padding: 14px;
+  background: var(--bg-carbon);
+}
+
+.handbill-title {
+  font-size: 0.72rem;
+  color: var(--accent-burn);
+  margin-bottom: 6px;
+}
+
+.handbill-list {
+  list-style: none;
+  font-size: 0.78rem;
+  line-height: 1.65;
+}
+
+.section-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 2px solid var(--tape-border);
+  padding-bottom: 8px;
+  margin-bottom: 16px;
+}
+
+.section-title {
+  font-family: var(--font-display);
+  font-size: 1.4rem;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  transform: rotate(-0.4deg);
+}
+
+.film-grid,
+.gamification-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
+  gap: 18px;
+}
+
+.filmstrip-card,
+.milestone-card {
+  background: var(--bg-darkroom);
+  border-left: 3px solid var(--text-newsprint);
+  border-right: 3px solid var(--text-newsprint);
+  border-top: 12px dashed var(--text-newsprint);
+  border-bottom: 12px dashed var(--text-newsprint);
+  box-shadow: var(--shadow-red);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.filmstrip-code {
+  background: var(--bg-carbon);
+  color: var(--accent-burn);
+  font-size: 0.66rem;
+  padding: 4px 10px;
+  display: flex;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--tape-border);
+  margin-bottom: 10px;
+}
+
+.filmstrip-poster {
+  height: 138px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border-bottom: 2px solid var(--tape-border);
+}
+
+.filmstrip-poster-title {
+  font-family: var(--font-display);
+  font-size: 1.32rem;
+  line-height: 1.02;
+  text-transform: uppercase;
+  transform: rotate(-0.5deg);
+  text-shadow: 2px 2px 0px #000;
+}
+
+.filmstrip-body,
+.milestone-body {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.filmstrip-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.filmstrip-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--tape-border);
+}

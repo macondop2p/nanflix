@@ -1,0 +1,247 @@
+/* ==========================================================================
+   3. SHELL DE NAVEGACIÓN (TOPBAR, SIDEBAR LATERAL Y BARRA INFERIOR)
+   ubicacion: nanflix-pwa/style/03-shell-navigation.css
+   ========================================================================== */
+.app-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--topbar-h);
+  background: var(--bg-carbon);
+  border-bottom: 2px solid var(--tape-border);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  gap: 10px;
+}
+
+.brand-lockup,
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.brand-stamp {
+  background: var(--accent-red);
+  color: var(--text-newsprint);
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  letter-spacing: 0.04em;
+  padding: 2px 10px;
+  border: 2px solid var(--text-newsprint);
+  box-shadow: 3px 3px 0px var(--text-newsprint);
+  transform: rotate(-0.8deg);
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.smpte-clock {
+  font-size: 0.74rem;
+  color: var(--accent-burn);
+  border: 1px solid var(--tape-border);
+  padding: 4px 8px;
+  background: var(--bg-darkroom);
+  letter-spacing: 0.08em;
+}
+
+.topbar-search {
+  flex: 1;
+  max-width: 320px;
+  display: flex;
+  align-items: center;
+  border: 2px solid var(--tape-border);
+  background: var(--bg-darkroom);
+  padding: 0 8px;
+  height: 38px;
+}
+
+.search-prefix {
+  color: var(--accent-burn);
+  margin-right: 6px;
+  font-size: 0.76rem;
+}
+
+.topbar-search input {
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: var(--text-newsprint);
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  outline: none;
+}
+
+.platform-switcher {
+  display: flex;
+  border: 1px solid var(--tape-border);
+  background: var(--bg-darkroom);
+}
+
+.platform-btn {
+  background: transparent;
+  color: var(--text-muted);
+  border: none;
+  border-right: 1px solid var(--tape-border);
+  padding: 6px 8px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-transform: uppercase;
+}
+
+.platform-btn:last-child { border-right: none; }
+.platform-btn.active { background: var(--accent-burn); color: var(--bg-carbon); }
+
+/* Sidebar Lateral */
+.app-sidebar {
+  position: fixed;
+  top: var(--topbar-h);
+  bottom: var(--bottombar-h);
+  left: 0;
+  width: var(--sidebar-w);
+  background: var(--bg-panel);
+  border-right: 2px solid var(--tape-border);
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 14px 10px;
+  overflow-y: auto;
+}
+
+.sidebar-section-label {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  letter-spacing: 0.12em;
+  padding: 4px 8px 8px;
+  border-bottom: 1px dashed var(--tape-border);
+  margin-bottom: 8px;
+  text-transform: uppercase;
+}
+
+.nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.nav-item {
+  width: 100%;
+  text-align: left;
+  background: var(--bg-darkroom);
+  color: var(--text-newsprint);
+  border: 1px solid var(--tape-border);
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 42px;
+}
+
+.nav-item.active {
+  background: var(--accent-red);
+  color: var(--text-newsprint);
+  border: 2px solid var(--text-newsprint);
+  box-shadow: 3px 3px 0px var(--text-newsprint);
+}
+
+.nav-item:is(:hover, :focus-visible) {
+  background: var(--text-newsprint);
+  color: var(--bg-carbon);
+  box-shadow: 3px 3px 0px var(--accent-burn);
+  outline: 2px solid var(--accent-burn);
+  animation: jitter 0.2s infinite;
+}
+
+.booth-status-box {
+  border: 1px solid var(--tape-border);
+  background: var(--bg-darkroom);
+  padding: 10px;
+  position: relative;
+  margin-top: 12px;
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+
+.booth-status-box::before {
+  content: "CINTA // CABINA 35MM";
+  position: absolute;
+  top: -9px;
+  left: 8px;
+  background: var(--tape-strip);
+  padding: 1px 6px;
+  font-size: 0.62rem;
+  border: 1px solid var(--tape-border);
+}
+
+.booth-hint {
+  color: var(--text-muted);
+  margin: 4px 0 8px;
+  font-size: 0.65rem;
+}
+
+/* Barra Inferior */
+.app-bottombar {
+  position: fixed;
+  bottom: 0;
+  left: var(--sidebar-w);
+  right: 0;
+  height: var(--bottombar-h);
+  background: var(--bg-carbon);
+  border-top: 2px solid var(--text-newsprint);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  font-size: 0.74rem;
+}
+
+.mobile-bottom-nav {
+  display: none;
+  width: 100%;
+  height: 100%;
+}
+
+.mobile-nav-btn {
+  flex: 1;
+  background: var(--bg-carbon);
+  color: var(--text-newsprint);
+  border: none;
+  border-right: 1px solid var(--tape-border);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+}
+
+.mobile-nav-btn:last-child { border-right: none; }
+.mobile-nav-btn.active { background: var(--accent-red); }
+.mobile-nav-btn--gold { background: var(--ticket-gold); color: var(--ticket-ink); }
+
+.desktop-dock-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 12px;
+}
+
+.dock-shortcuts { color: var(--text-muted); }

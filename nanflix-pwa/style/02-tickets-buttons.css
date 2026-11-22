@@ -1,0 +1,120 @@
+/* ==========================================================================
+   2. BOLETOS DE TAQUILLA VINTAGE (XNO) & BOTONES SELLO DE TINTA
+   ubicacion: nanflix-pwa/style/02-tickets-buttons.css
+   ========================================================================== */
+.xno-ticket {
+  position: relative;
+  background-color: var(--ticket-cream);
+  background-image:
+    radial-gradient(circle at 0 50%, var(--bg-carbon) 6px, transparent 6.5px),
+    radial-gradient(circle at 100% 50%, var(--bg-carbon) 6px, transparent 6.5px),
+    repeating-linear-gradient(0deg, rgba(20,18,16,0.03) 0px, rgba(20,18,16,0.03) 1px, transparent 1px, transparent 3px);
+  color: var(--ticket-ink);
+  border: 2px solid var(--ticket-ink);
+  box-shadow: var(--shadow-red);
+  font-family: var(--font-mono);
+  font-weight: 700;
+  display: inline-flex;
+  align-items: stretch;
+  text-transform: uppercase;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.xno-ticket--gold { background-color: var(--ticket-gold); }
+.xno-ticket--salmon { background-color: var(--ticket-salmon); }
+.ticket-full { width: 100%; }
+
+.xno-ticket__body {
+  padding: 6px 12px;
+  border: 1px solid rgba(20, 18, 16, 0.45);
+  margin: 2px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  text-align: left;
+}
+
+.ticket-body-full { width: 100%; }
+.ticket-body-center { width: 100%; align-items: center; text-align: center; }
+
+.xno-ticket__stub {
+  padding: 6px 9px;
+  border-left: 2px dashed var(--ticket-ink);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  background: rgba(20, 18, 16, 0.06);
+}
+
+.ticket-kicker { font-size: 0.62rem; letter-spacing: 0.06em; }
+.ticket-amount { font-size: 0.96rem; }
+.ticket-amount--lg { font-size: 1.35rem; margin: 2px 0; }
+.ticket-amount--xl { font-size: 1.65rem; margin: 2px 0; }
+.ticket-split-headline { font-size: 1.05rem; margin: 4px 0; }
+.ticket-balance-hero { margin-bottom: 16px; }
+
+.xno-ticket:is(:hover, :focus-visible) {
+  background-color: var(--accent-burn);
+  color: var(--ticket-ink);
+  box-shadow: 5px 5px 0px var(--text-newsprint);
+  animation: jitter 0.18s infinite;
+  outline: none;
+}
+
+/* Botones tipo sello de tinta & enfoque D-Pad */
+.stamp-btn {
+  background: var(--bg-darkroom);
+  color: var(--text-newsprint);
+  border: 2px solid var(--text-newsprint);
+  box-shadow: 3px 3px 0px var(--accent-red);
+  padding: 9px 14px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+}
+
+.stamp-btn--primary {
+  background: var(--accent-red);
+  color: var(--text-newsprint);
+  border-color: var(--text-newsprint);
+  box-shadow: var(--shadow-paper);
+}
+
+.stamp-btn--block {
+  width: 100%;
+  justify-content: center;
+}
+
+.stamp-btn--sm {
+  padding: 5px 9px;
+  min-height: 30px;
+  font-size: 0.7rem;
+}
+
+.stamp-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.stamp-btn:not(:disabled):is(:hover, :focus-visible),
+.tv-focusable:not(:disabled):focus-visible {
+  background: var(--text-newsprint);
+  color: var(--bg-carbon);
+  border-color: var(--accent-burn);
+  box-shadow: var(--shadow-burn);
+  animation: jitter 0.2s infinite;
+  outline: 3px solid var(--accent-burn);
+  outline-offset: 2px;
+}

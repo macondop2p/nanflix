@@ -1,0 +1,133 @@
+/* ==========================================================================
+   1. TOKENS & PALETA CELULOIDE-PUNK + BOLETOS DE TAQUILLA VINTAGE
+   ubicacion: nanflix-pwa/style/01-tokens-reset.css
+   ========================================================================== */
+:root {
+  --bg-carbon: #0D0D0D;
+  --bg-darkroom: #181818;
+  --bg-panel: #131313;
+  --bg-screen: #050505;
+  --text-newsprint: #EAE6DF;
+  --text-muted: #A69F95;
+  --accent-red: #D92525;
+  --accent-burn: #FF5500;
+  --tape-border: rgba(234, 230, 223, 0.22);
+  --tape-strip: rgba(234, 230, 223, 0.14);
+
+  --ticket-cream: #E6D5B8;
+  --ticket-gold: #E5C16C;
+  --ticket-salmon: #E8A598;
+  --ticket-ink: #141210;
+
+  --shadow-red: 4px 4px 0px var(--accent-red);
+  --shadow-burn: 4px 4px 0px var(--accent-burn);
+  --shadow-paper: 4px 4px 0px var(--text-newsprint);
+
+  --font-mono: 'Courier New', Courier, monospace;
+  --font-display: Impact, 'Arial Black', 'Haettenschweiler', sans-serif;
+
+  --topbar-h: 62px;
+  --sidebar-w: 245px;
+  --bottombar-h: 42px;
+}
+
+html[data-platform="tv"] {
+  --topbar-h: 74px;
+  --sidebar-w: 280px;
+  --bottombar-h: 48px;
+  font-size: 18px;
+}
+
+html[data-platform="android"] {
+  --topbar-h: 58px;
+  --sidebar-w: 0px;
+  --bottombar-h: 66px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  border-radius: 0px !important;
+  margin: 0;
+  padding: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  background-color: var(--bg-carbon);
+  color: var(--text-newsprint);
+  font-family: var(--font-mono);
+  height: 100%;
+  overflow-x: hidden;
+}
+
+::selection {
+  background: var(--accent-red);
+  color: var(--text-newsprint);
+}
+
+/* Overlay de grano cinematográfico & jitter */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  opacity: 0.055;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='filmGrain'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23filmGrain)' opacity='1'/%3E%3C/svg%3E");
+}
+
+@keyframes jitter {
+  0%   { transform: translate(0px, 0px) rotate(-0.4deg); }
+  25%  { transform: translate(-1px, 1px) rotate(-0.6deg); }
+  50%  { transform: translate(1px, -1px) rotate(-0.3deg); }
+  75%  { transform: translate(-1px, -1px) rotate(-0.5deg); }
+  100% { transform: translate(1px, 1px) rotate(-0.4deg); }
+}
+
+/* Utilidades de texto y contenedores */
+.text-burn { color: var(--accent-burn); }
+.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+
+.panel-box {
+  border: 2px solid var(--text-newsprint);
+  background: var(--bg-darkroom);
+  padding: 18px;
+  box-shadow: var(--shadow-red);
+}
+
+.panel-box--burn { box-shadow: var(--shadow-burn); }
+
+.panel-subtitle {
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}
+
+.panel-lead {
+  font-size: 0.88rem;
+  line-height: 1.6;
+  margin-bottom: 14px;
+}
+
+.panel-copy {
+  font-size: 0.8rem;
+  line-height: 1.55;
+  color: var(--text-muted);
+  margin-bottom: 12px;
+}
+
+.panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin-top: 12px;
+}

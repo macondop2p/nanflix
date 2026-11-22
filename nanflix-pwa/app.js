@@ -1,17 +1,24 @@
 /* ========================================================================
-   NANFLIX // 35MM — ORQUESTADOR PRINCIPAL DE LA APLICACIÓN (LOCAL-FIRST)
+   NANFLIX // 35MM — ORQUESTADOR PRINCIPAL DE LA APLICACIÓN (PRODUCCIÓN)
+   ubicacion: nanflix-pwa/app.js(NO BORRAR)
    ======================================================================== */
 
-import { loadSessionFromStorage } from "./js/state.js";
+import { state, loadSessionFromStorage } from "./js/state.js";
 import { initSmpteClock } from "./js/smpte-clock.js";
 import { switchView, bindNavigationEvents } from "./js/navigation.js";
-import { renderCatalog } from "./js/catalog.js";
+import {
+  renderCatalog,
+  loadCachedCatalogFromStorage,
+  syncCatalogFromMagnetPointer
+} from "./js/catalog.js";
 import { bindScreeningEvents } from "./js/screening.js";
 import {
   updateBalancesUI,
   renderLedger,
   initBoothTicker,
-  bindTaquillaEvents
+  bindTaquillaEvents,
+  syncOnChainNanoBalance,
+  openTaquilla
 } from "./js/taquilla.js";
 import {
   initMagnetSelector,
@@ -23,6 +30,7 @@ import {
   bindProfileEvents,
   syncRemoteSessionOnBoot
 } from "./js/profile.js";
+import { apiGetCatalogPointer } from "./js/sheets-api.js";
 
 const VALID_VIEWS = new Set([
   "cartelera",
@@ -44,7 +52,7 @@ function initServices() {
 }
 
 /**
- * 2. Conecta los controladores de eventos de cada dominio
+ * 2. Conecta los controladores de eventos de cada dominio y ciclo de visibilidad PWA
  */
 function initEventListeners() {
   bindNavigationEvents({
@@ -56,10 +64,17 @@ function initEventListeners() {
   bindTaquillaEvents();
   bindGamificationEvents();
   bindProfileEvents();
+
+  // Al regresar a la PWA desde Natrium/Nault u otra pestaña, verificar depósitos XNO on-chain
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.identity?.provisioned) {
+      syncOnChainNanoBalance({ silent: true });
+    }
+  });
 }
 
 /**
- * 3. Sincroniza el estado restaurado con el DOM montado
+ * 3. Sincroniza el estado restaurado y la caché verificada con el DOM montado
  */
 function hydrateUI() {
   syncIdentityUI();
@@ -84,7 +99,7 @@ function handleLaunchParams() {
   }
 
   const magnetUri = params.get("magnet");
-  if (magnetUri) {
+  if (magnetUri && magnetUri.startsWith("magnet:?xt=urn:btih:")) {
     console.info("[NANFLIX P2P] Bobina magnética recibida por protocolo:", magnetUri);
     switchView("gamificacion");
     const previewEl = document.getElementById("magnetLinkPreview");
@@ -95,18 +110,41 @@ function handleLaunchParams() {
   const nanoUri = params.get("nano");
   if (nanoUri) {
     console.info("[NANFLIX XNO] Solicitud de pago Nano recibida:", nanoUri);
-    switchView("perfil");
+    openTaquilla();
     handled = true;
   }
 
-  // Limpia los parámetros de la URL tras procesarlos para evitar re-disparos al recargar
   if (handled && window.history?.replaceState) {
     window.history.replaceState({}, document.title, url.pathname);
   }
 }
 
 /**
- * 5. Registra el Service Worker y gestiona actualizaciones de cabina
+ * 5. Sincronización asíncrona en segundo plano (Sheets + RPC Nano + Catálogo PGP/WebTorrent)
+ */
+async function syncProductionNetworkState() {
+  // A. Rehidratar perfil desde Google Sheets si existe sesión provisionada
+  await syncRemoteSessionOnBoot();
+
+  // B. Consultar balance real y embolsar bloques pendientes en la red Nano (XNO)
+  if (state.identity?.provisioned) {
+    syncOnChainNanoBalance({ silent: true });
+  }
+
+  // C. Obtener puntero magnético del catálogo desde Sheets y verificar firma PGP (macondo-claves)
+  try {
+    const pointerRes = await apiGetCatalogPointer();
+    if (pointerRes?.ok && pointerRes.magnetURI) {
+      await syncCatalogFromMagnetPointer(pointerRes.magnetURI);
+      initMagnetSelector();
+    }
+  } catch (err) {
+    console.warn("[NANFLIX BOOT] Sincronización de catálogo P2P diferida (usando caché verificada):", err.message);
+  }
+}
+
+/**
+ * 6. Registra el Service Worker y gestiona actualizaciones de cabina
  */
 function registerServiceWorker() {
   if (!("serviceWorker" in navigator)) return;
@@ -141,8 +179,9 @@ function registerServiceWorker() {
  */
 function initApp() {
   try {
-    // Fase 1: Restaurar sesión persistida en localStorage antes de pintar la UI
+    // Fase 1: Restaurar sesión real y último catálogo verificado por PGP desde localStorage
     loadSessionFromStorage();
+    loadCachedCatalogFromStorage();
 
     // Fase 2: Inicializar servicios y enlazar controladores
     initServices();
@@ -152,9 +191,9 @@ function initApp() {
     hydrateUI();
     handleLaunchParams();
 
-    // Fase 4: Registrar SW y sincronizar contra Google Sheets en segundo plano
+    // Fase 4: Registrar SW y sincronizar red Nano + catálogo firmado en segundo plano
     registerServiceWorker();
-    syncRemoteSessionOnBoot();
+    syncProductionNetworkState();
   } catch (err) {
     console.error("[NANFLIX BOOT] Error crítico durante el arranque:", err);
   }

@@ -1,0 +1,14 @@
+C:\xampp\htdocs\nanflix-client-webtorrent-nano\nanflix-admin\
+├── index.html                  # Shell de consola de control y puerta de acceso PGP
+├── styles.css                  # Estilos del panel administrativo (tema oscuro / cabina)
+├── app.js                      # Orquestador principal, autenticación PGP y ciclo de telemetría
+├── components/
+│   ├── admin-nav.js            # Barra lateral y estado de salud del nodo dedicado
+│   ├── view-catalog-mgr.js     # CRUD de catálogo, generación de magnet y creator_wallet
+│   ├── view-transfers.js       # Control de subida (seeding), bajada (leeching) y piezas
+│   └── view-reports.js         # Estadísticas del swarm y reportes financieros XNO (60/30/10)
+└── js/
+    ├── config.js               # Endpoints del nodo dedicado (Nano RPC + WebTorrent Daemon)
+    ├── state.js                # Estado centralizado y persistencia local de sesión admin
+    ├── node-rpc.js             # Cliente RPC Nano (balance, bloques, estado nodo) y P2P control
+    └── reports-export.js       # Generador de reportes descargables (CSV / JSON)

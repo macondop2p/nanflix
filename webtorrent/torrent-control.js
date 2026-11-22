@@ -1,5 +1,6 @@
 // ============================================================
 // GESTIÓN Y CONTROL DE TORRENTS (WEBTORRENT + NANO) - AUDITADO
+// C:\xampp\htdocs\nanflix-client-webtorrent-nano\webtorrent\torrent-control.js
 // ============================================================
 
 const isWebRTCSupported = typeof window !== "undefined" &&
