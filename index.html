@@ -1,133 +1,61 @@
 <!doctype html>
-<html lang="es" class="h-full">
-    <head>
-        <meta charset="UTF-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <!-- Content Security Policy: Protege contra DOM XSS e inyecciones -->
-       <meta
-            http-equiv="Content-Security-Policy"
-            content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; connect-src 'self' https: wss: ws: ws://localhost:* ws://127.0.0.1:*; img-src 'self' data: blob:; media-src 'self' blob: data:; worker-src 'self' blob:;" />
-        <title>NanFlix P2P Persistent Node MVP</title>
+<html lang="es" data-platform="auto">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0D0D0D" />
+    <meta
+      name="description"
+      content="Cine P2P local-first en formato 35mm con micropagos instantáneos y sin comisiones en Nano (XNO)." />
 
-        <script>
-            window.tailwind = { config: { suppressWarnings: true } };
-        </script>
-        <!-- Carga del nuevo paquete browser v4 de Tailwind -->
-        <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <title>NANFLIX // CINE DE 35MM &amp; TAQUILLA NANO (XNO)</title>
 
-        <script src="nanocurrency.min.js"></script>
-        <script src="https://cdn.jsdelivr.net/npm/webtorrent@latest/webtorrent.min.js"></script>
-        <link rel="manifest" href="manifest.json" />
+    <!-- Manifiesto PWA e Iconografía -->
+    <link rel="manifest" href="manifest.json" />
+    <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+    <link rel="apple-touch-icon" href="icons/icon-192.png" />
 
-        <script src="components/header-bar.js" defer></script>
-        <script src="components/sidebar-filters.js" defer></script>
-        <script src="components/torrents-table.js" defer></script>
-        <script src="components/peerwallets.js" defer></script>
+    <!-- Capacidades Nativas Móvil / Tablet -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="NANFLIX 35MM" />
 
-        <script src="components/details-panel.js" defer></script>
-        <script src="components/modals-container.js" defer></script>
-    </head>
-    <body class="bg-slate-950 text-slate-200 h-full flex flex-col font-sans select-none overflow-hidden">
-        <nanflix-header></nanflix-header>
+    <!-- Precarga de Módulos Críticos y Hoja de Estilos -->
+    <link rel="preload" href="styles.css" as="style" />
+    <link rel="modulepreload" href="components/ui-loader.js" />
+    <link rel="modulepreload" href="app.js" />
+    <link rel="stylesheet" href="styles.css" />
+    <!-- <link rel="stylesheet" href="style-op/style-80.css" /> -->
+  </head>
 
-        <div class="flex-grow flex overflow-hidden">
-            <nanflix-sidebar class="shrink-0 hidden md:block"></nanflix-sidebar>
+  <body>
+    <!-- Shell Superior y Navegación Lateral -->
+    <div id="mount-topbar"></div>
+    <div id="mount-sidebar"></div>
 
-            <main class="flex-grow flex flex-col min-w-0 bg-slate-950">
-                <nanflix-torrents-table class="flex-grow overflow-y-auto"></nanflix-torrents-table>
+    <!-- Área Principal de Vistas Dinámicas -->
+    <main class="app-main" id="mainContent" tabindex="-1">
+      <div id="mount-view-catalog"></div>
+      <div id="mount-view-cabina"></div>
+      <div id="mount-view-gamificacion"></div>
+      <div id="mount-view-teatro"></div>
+      <div id="mount-view-perfil"></div>
+    </main>
 
-                <nanflix-details-panel
-                    class="h-64 border-t border-slate-800 bg-slate-900/80 flex flex-col shrink-0"></nanflix-details-panel>
-            </main>
-        </div>
-        <!-- MENÚ CONTEXTUAL EXTENDIDO -->
-        <div
-            id="torrent-context-menu"
-            class="fixed hidden bg-slate-900 border border-slate-700/80 rounded-lg shadow-2xl py-1.5 w-60 z-50 text-xs">
-            <!-- Sección Básica -->
-            <button
-                onclick="ejecutarAccionContextMenu('reproducir')"
-                class="w-full text-left px-3 py-1.5 text-slate-200 hover:bg-cyan-950/80 hover:text-cyan-400 flex items-center gap-2 transition-colors">
-                ▶️ Reproducir / Ver Media
-            </button>
-            <button
-                onclick="ejecutarAccionContextMenu('guardar_archivo')"
-                class="w-full text-left px-3 py-1.5 text-slate-200 hover:bg-cyan-950/80 hover:text-cyan-400 flex items-center gap-2 transition-colors">
-                💾 Descargar Archivo Completo
-            </button>
-            <button
-                onclick="ejecutarAccionContextMenu('compartir')"
-                class="w-full text-left px-3 py-1.5 text-slate-200 hover:bg-cyan-950/80 hover:text-cyan-400 flex items-center gap-2 transition-colors">
-                🔗 Copiar Magnet Link
-            </button>
-            <button
-                onclick="ejecutarAccionContextMenu('copiar_infohash')"
-                class="w-full text-left px-3 py-1.5 text-slate-200 hover:bg-cyan-950/80 hover:text-cyan-400 flex items-center gap-2 transition-colors">
-                📋 Copiar Solo InfoHash Hex
-            </button>
+    <!-- Barra Inferior y Modales (Sala de Proyección / Taquilla XNO) -->
+    <div id="mount-bottombar"></div>
+    <div id="mount-modals"></div>
 
-            <div class="border-t border-slate-800 my-1"></div>
-
-            <!-- Sección Control de Red / Seeding -->
-            <button
-                onclick="ejecutarAccionContextMenu('pausar')"
-                class="w-full text-left px-3 py-1.5 text-slate-200 hover:bg-amber-950/80 hover:text-amber-400 flex items-center gap-2 transition-colors">
-                ⏸️ Pausar Seeding
-            </button>
-            <button
-                onclick="ejecutarAccionContextMenu('reanudar')"
-                class="w-full text-left px-3 py-1.5 text-slate-200 hover:bg-emerald-950/80 hover:text-emerald-400 flex items-center gap-2 transition-colors">
-                ▶️ Reanudar Seeding
-            </button>
-            <button
-                onclick="ejecutarAccionContextMenu('reannounce')"
-                class="w-full text-left px-3 py-1.5 text-slate-200 hover:bg-slate-800 hover:text-slate-300 flex items-center gap-2 transition-colors">
-                🔄 Forzar Re-Announce (Trackers)
-            </button>
-
-            <div class="border-t border-slate-800 my-1"></div>
-
-            <!-- Sección Avanzada & Nano On-Chain -->
-            <button
-                onclick="ejecutarAccionContextMenu('ver_vale_nano')"
-                class="w-full text-left px-3 py-1.5 text-amber-300 hover:bg-amber-950/80 flex items-center gap-2 transition-colors">
-                📜 Ver Vale / Micro-transacciones Nano
-            </button>
-            <button
-                onclick="ejecutarAccionContextMenu('ver_creador')"
-                class="w-full text-left px-3 py-1.5 text-purple-300 hover:bg-purple-950/80 flex items-center gap-2 transition-colors">
-                👤 Ver Billetera de Autor (`nano_...`)
-            </button>
-
-            <div class="border-t border-slate-800 my-1"></div>
-
-            <!-- Eliminar -->
-            <button
-                onclick="ejecutarAccionContextMenu('eliminar')"
-                class="w-full text-left px-3 py-1.5 text-rose-400 hover:bg-rose-950/80 hover:text-rose-300 flex items-center gap-2 transition-colors font-medium">
-                🗑️ Eliminar Torrent
-            </button>
-        </div>
-        <nanflix-modals></nanflix-modals>
-
-        <script src="opciones-der.js"></script>
-
-        <!-- Módulos de Billetera Nano -->
-        <script src="nano/wallet.js"></script>
-        <script src="nano/recep-envios.js"></script>
-        <!-- Módulos de WebTorrent -->
-        <!-- Módulos de presetnacion y pago -->
-        <script src="nano-extension/wire-payment.js"></script>
-        <script src="nano-extension/wire-handshake.js"></script>
-
-        <script src="webtorrent/base-datos.js"></script>
-
-        <script src="webtorrent/tabla-dinamica.js"></script>
-        <script src="webtorrent/torrent-control.js"></script>
-
-        <script src="webtorrent/opciones-der.js"></script>
-        <script src="webtorrent/console-logs.js"></script>
-        <script src="ui-buttons.js"></script>
-        <script src="app.js"></script>
-    </body>
+    <noscript>
+      <div style="padding: 2rem; font-family: monospace; color: #eae6df; background: #0d0d0d">
+        [NANFLIX // 35MM] Habilita JavaScript para iniciar la cabina de proyección P2P y la taquilla local Nano (XNO).
+      </div>
+    </noscript>
+    <script src="libs/webtorrent.min.js" defer></script> <!--nueva direccion del proyecto -->
+    <script src="libs/openpgp.min.js" defer></script> <!--nueva direccion del proyecto -->
+    <script src="libs/nanocurrency.min.js" defer></script><!--nueva direccion del proyecto -->
+    <script type="module" src="components/ui-loader.js"></script>
+  </body>
 </html>

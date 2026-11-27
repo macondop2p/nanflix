@@ -1,259 +1,202 @@
-// ============================================================
-// CICLO DE VIDA & ORQUESTACIÓN DE APLICACIÓN (APP.JS) - AUDITADO
-// ============================================================
+/* ========================================================================
+   NANFLIX // 35MM — ORQUESTADOR PRINCIPAL DE LA APLICACIÓN (PRODUCCIÓN)
+   ubicacion: nanflix-pwa/app.js(NO BORRAR)
+   ======================================================================== */
 
-// 1. Tarifa base: 0.0000000001 XNO (1e-10 XNO) = 1e20 RAW por pieza de 16 KB
-const RAW_POR_PIEZA = 100000000000000000000n;
-window.RAW_POR_PIEZA = RAW_POR_PIEZA;
+import { state, loadSessionFromStorage } from "./js/state.js";
+import { initSmpteClock } from "./js/smpte-clock.js";
+import { switchView, bindNavigationEvents } from "./js/navigation.js";
+import {
+  renderCatalog,
+  loadCachedCatalogFromStorage,
+  syncCatalogFromMagnetPointer
+} from "./js/catalog.js";
+import { bindScreeningEvents } from "./js/screening.js";
+import {
+  updateBalancesUI,
+  renderLedger,
+  initBoothTicker,
+  bindTaquillaEvents,
+  syncOnChainNanoBalance,
+  openTaquilla
+} from "./js/taquilla.js";
+import {
+  initMagnetSelector,
+  renderGamification,
+  bindGamificationEvents
+} from "./js/gamification.js";
+import {
+  syncIdentityUI,
+  bindProfileEvents,
+  syncRemoteSessionOnBoot
+} from "./js/profile.js";
+import { apiGetCatalogPointer } from "./js/sheets-api.js";
 
-window.appState = Object.assign(
-  {
-    myWallet: localStorage.getItem("nanflix_wallet") || null,
-    chunksRecibidos: 0,
-    chunksEnviados: 0,
-    montoAcumulado: 0
-  },
-  window.appState || {}
-);
-
-window.p2pStats = Object.assign(
-  {
-    chunksRecibidos: 0,
-    gastosRaw: 0n,
-    chunksEnviados: 0,
-    ingresosRaw: 0n
-  },
-  window.p2pStats || {}
-);
-
-// Preservar referencia si base-datos.js cargó antes que app.js
-const _persistirTransaccionBD =
-  typeof window.registrarTransaccionBD === "function"
-    ? window.registrarTransaccionBD
-    : typeof window.registrarTransaccionP2P === "function" &&
-      window.registrarTransaccionP2P.name !== "registrarTransaccionP2P"
-    ? window.registrarTransaccionP2P
-    : null;
+const VALID_VIEWS = new Set([
+  "cartelera",
+  "peliculas",
+  "series",
+  "cabina",
+  "gamificacion",
+  "teatro",
+  "perfil"
+]);
 
 /**
- * Inicializa el listener WebSocket de auto-receive y reclama bloques pendientes
- * una vez que la billetera local está cargada en memoria o localStorage.
+ * 1. Arranca relojes, selectores y motores en segundo plano
  */
-function iniciarServiciosNanoWallet(walletOverride = null) {
-  const walletActiva =
-    walletOverride ||
-    window.appState?.myWallet ||
-    localStorage.getItem("nanflix_wallet");
-
-  if (!walletActiva) return;
-
-  if (window.appState) {
-    window.appState.myWallet = walletActiva;
-  }
-
-  const passphrase = window.appState?.passphrase || "";
-
-  if (typeof window.iniciarEscuchaCreador === "function") {
-    window.iniciarEscuchaCreador(walletActiva, passphrase);
-  }
-  if (typeof window.reclamarPendientesNano === "function") {
-    window.reclamarPendientesNano(walletActiva, passphrase);
-  }
-}
-
-// 2. Inicialización Principal al Cargar el DOM
-document.addEventListener("DOMContentLoaded", () => {
-  console.log("⚡ [NanFlix App] Inicializando ciclo de vida de la aplicación...");
-
-  if (typeof window.cargarSeedLocal === "function") {
-    window.cargarSeedLocal();
-  }
-
-  hidratarEstadisticasDesdeBD();
-  registrarServiceWorker();
-  actualizarMetricasLiquidacion();
-  iniciarServiciosNanoWallet();
-});
-
-// 3. Registro de PWA Service Worker
-function registrarServiceWorker() {
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker
-      .register("./sw.js")
-      .then((reg) => console.log("✅ [Service Worker] Registrado con éxito en scope:", reg.scope))
-      .catch((err) => console.error("❌ [Service Worker] Error de registro:", err));
-  }
+function initServices() {
+  initSmpteClock();
+  initBoothTicker();
+  initMagnetSelector();
 }
 
 /**
- * Reconstruye p2pStats y appState a partir de la BD local guardada en localStorage
+ * 2. Conecta los controladores de eventos de cada dominio y ciclo de visibilidad PWA
  */
-function hidratarEstadisticasDesdeBD() {
-  if (typeof window.obtenerBDTorrents !== "function") return;
+function initEventListeners() {
+  bindNavigationEvents({
+    onCatalogChange: renderCatalog,
+    onGamificationEnter: renderGamification,
+    onProfileEnter: syncIdentityUI
+  });
+  bindScreeningEvents();
+  bindTaquillaEvents();
+  bindGamificationEvents();
+  bindProfileEvents();
 
+  // Al regresar a la PWA desde Natrium/Nault u otra pestaña, verificar depósitos XNO on-chain
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.identity?.provisioned) {
+      syncOnChainNanoBalance({ silent: true });
+    }
+  });
+}
+
+/**
+ * 3. Sincroniza el estado restaurado y la caché verificada con el DOM montado
+ */
+function hydrateUI() {
+  syncIdentityUI();
+  updateBalancesUI();
+  renderCatalog();
+  renderLedger();
+  renderGamification();
+}
+
+/**
+ * 4. Procesa accesos directos (shortcuts) y protocolos (magnet / web+nano)
+ */
+function handleLaunchParams() {
+  const url = new URL(window.location.href);
+  const params = url.searchParams;
+  let handled = false;
+
+  const requestedView = params.get("view");
+  if (requestedView && VALID_VIEWS.has(requestedView)) {
+    switchView(requestedView);
+    handled = true;
+  }
+
+  const magnetUri = params.get("magnet");
+  if (magnetUri && magnetUri.startsWith("magnet:?xt=urn:btih:")) {
+    console.info("[NANFLIX P2P] Bobina magnética recibida por protocolo:", magnetUri);
+    switchView("gamificacion");
+    const previewEl = document.getElementById("magnetLinkPreview");
+    if (previewEl) previewEl.textContent = magnetUri;
+    handled = true;
+  }
+
+  const nanoUri = params.get("nano");
+  if (nanoUri) {
+    console.info("[NANFLIX XNO] Solicitud de pago Nano recibida:", nanoUri);
+    openTaquilla();
+    handled = true;
+  }
+
+  if (handled && window.history?.replaceState) {
+    window.history.replaceState({}, document.title, url.pathname);
+  }
+}
+
+/**
+ * 5. Sincronización asíncrona en segundo plano (Sheets + RPC Nano + Catálogo PGP/WebTorrent)
+ */
+async function syncProductionNetworkState() {
+  // A. Rehidratar perfil desde Google Sheets si existe sesión provisionada
+  await syncRemoteSessionOnBoot();
+
+  // B. Consultar balance real y embolsar bloques pendientes en la red Nano (XNO)
+  if (state.identity?.provisioned) {
+    syncOnChainNanoBalance({ silent: true });
+  }
+
+  // C. Obtener puntero magnético del catálogo desde Sheets y verificar firma PGP (macondo-claves)
   try {
-    const db = window.obtenerBDTorrents();
-    let acumuladoRecibidos = 0;
-    let acumuladoEnviados = 0;
-    let acumuladoGastosRaw = 0n;
-    let acumuladoIngresosRaw = 0n;
-
-    Object.values(db).forEach((item) => {
-      if (!item) return;
-      const gRaw = BigInt(item.gastoRaw || "0");
-      const iRaw = BigInt(item.gananciaRaw || "0");
-
-      // Normalizar campos flotantes derivados si faltaban en registros previos
-      if (gRaw > 0n && !item.gastoTotal) {
-        item.gastoTotal = Number((Number(gRaw) / 1e30).toFixed(10));
-      }
-      if (iRaw > 0n && !item.gananciaTotal) {
-        item.gananciaTotal = Number((Number(iRaw) / 1e30).toFixed(10));
-      }
-
-      acumuladoRecibidos += Number(item.piezasRecibidas) || 0;
-      acumuladoEnviados += Number(item.piezasEnviadas) || 0;
-      acumuladoGastosRaw += gRaw;
-      acumuladoIngresosRaw += iRaw;
-    });
-
-    window.p2pStats.chunksRecibidos = acumuladoRecibidos;
-    window.p2pStats.chunksEnviados = acumuladoEnviados;
-    window.p2pStats.gastosRaw = acumuladoGastosRaw;
-    window.p2pStats.ingresosRaw = acumuladoIngresosRaw;
-
-    sincronizarAppState();
-    console.log("📊 [NanFlix App] Métricas restauradas desde almacenamiento local.");
+    const pointerRes = await apiGetCatalogPointer();
+    if (pointerRes?.ok && pointerRes.magnetURI) {
+      await syncCatalogFromMagnetPointer(pointerRes.magnetURI);
+      initMagnetSelector();
+    }
   } catch (err) {
-    console.warn("⚠️ [NanFlix App] No se pudo hidratar p2pStats desde la BD:", err);
+    console.warn("[NANFLIX BOOT] Sincronización de catálogo P2P diferida (usando caché verificada):", err.message);
   }
 }
 
 /**
- * Mantiene window.appState alineado con window.p2pStats para NanFlixDebug y módulos legacy
+ * 6. Registra el Service Worker y gestiona actualizaciones de cabina
  */
-function sincronizarAppState() {
-  const gastosXNO = Number(window.p2pStats.gastosRaw) / 1e30;
-  window.appState.chunksRecibidos = window.p2pStats.chunksRecibidos;
-  window.appState.chunksEnviados = window.p2pStats.chunksEnviados;
-  window.appState.montoAcumulado = Number(gastosXNO.toFixed(10));
-}
+function registerServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
 
-/**
- * 4. Punto único de entrada contable: actualiza RAM (BigInt) + Persistencia JSON (localStorage)
- */
-function registrarTransaccionP2P(infoHash, tipo, piezas) {
-  const numPiezas = Number(piezas) || 0;
-  if (!infoHash || numPiezas <= 0) return;
+  const register = async () => {
+    try {
+      const reg = await navigator.serviceWorker.register("./sw.js");
+      console.info("[NANFLIX SW] Activo en ámbito:", reg.scope);
 
-  // Escala 1e6 para evitar truncamiento en transferencias sub-pieza
-  const piezasEscaladas = BigInt(Math.round(numPiezas * 1000000));
-
-  if (tipo === "upload") {
-    // SEEDER: 60% de la tarifa base
-    const deltaRaw = (RAW_POR_PIEZA * piezasEscaladas * 6n) / 10000000n;
-    window.p2pStats.chunksEnviados += numPiezas;
-    window.p2pStats.ingresosRaw += deltaRaw;
-  } else if (tipo === "download") {
-    // LEECHER: 100% de la tarifa base
-    const deltaRaw = (RAW_POR_PIEZA * piezasEscaladas) / 1000000n;
-    window.p2pStats.chunksRecibidos += numPiezas;
-    window.p2pStats.gastosRaw += deltaRaw;
-  } else {
-    return;
-  }
-
-  // Persistir en BD local por infoHash sin colisión de nombres
-  if (typeof window.registrarTransaccionBD === "function") {
-    window.registrarTransaccionBD(infoHash, tipo, numPiezas);
-  } else if (_persistirTransaccionBD) {
-    _persistirTransaccionBD(infoHash, tipo, numPiezas);
-  } else if (typeof window.obtenerBDTorrents === "function" && typeof window.guardarBDTorrents === "function") {
-    const db = window.obtenerBDTorrents();
-    if (!db[infoHash]) {
-      db[infoHash] = {
-        infoHash,
-        gastoTotal: 0,
-        gananciaTotal: 0,
-        piezasRecibidas: 0,
-        piezasEnviadas: 0,
-        gastoRaw: "0",
-        gananciaRaw: "0"
-      };
+      reg.addEventListener("updatefound", () => {
+        const newWorker = reg.installing;
+        newWorker?.addEventListener("statechange", () => {
+          if (newWorker.state === "installed" && navigator.serviceWorker.controller) {
+            console.info("[NANFLIX SW] Nueva versión de cabina lista en caché.");
+          }
+        });
+      });
+    } catch (err) {
+      console.warn("[NANFLIX SW] Error de registro:", err);
     }
-    const reg = db[infoHash];
-    if (tipo === "download") {
-      const deltaRaw = (RAW_POR_PIEZA * piezasEscaladas) / 1000000n;
-      reg.piezasRecibidas = (Number(reg.piezasRecibidas) || 0) + numPiezas;
-      reg.gastoRaw = (BigInt(reg.gastoRaw || "0") + deltaRaw).toString();
-      reg.gastoTotal = Number((Number(reg.gastoRaw) / 1e30).toFixed(10));
-    } else {
-      const deltaRaw = (RAW_POR_PIEZA * piezasEscaladas * 6n) / 10000000n;
-      reg.piezasEnviadas = (Number(reg.piezasEnviadas) || 0) + numPiezas;
-      reg.gananciaRaw = (BigInt(reg.gananciaRaw || "0") + deltaRaw).toString();
-      reg.gananciaTotal = Number((Number(reg.gananciaRaw) / 1e30).toFixed(10));
-    }
-    window.guardarBDTorrents(db);
-  }
+  };
 
-  sincronizarAppState();
-  actualizarMetricasLiquidacion();
-}
-
-/**
- * 5. Sincroniza las métricas contables globales con el Web Component NanflixDetailsPanel
- */
-function actualizarMetricasLiquidacion() {
-  sincronizarAppState();
-
-  const panelComponent = document.querySelector("nanflix-details-panel");
-  const gastosXNO = Number(window.p2pStats.gastosRaw) / 1e30;
-  const ingresosXNO = Number(window.p2pStats.ingresosRaw) / 1e30;
-
-  if (panelComponent && typeof panelComponent.actualizarLiquidaciones === "function") {
-    panelComponent.actualizarLiquidaciones({
-      chunksRecibidos: window.p2pStats.chunksRecibidos,
-      gastosXNO,
-      chunksEnviados: window.p2pStats.chunksEnviados,
-      ingresosXNO
-    });
+  if (document.readyState === "complete") {
+    register();
   } else {
-    const elRecibidos = document.getElementById("stat-chunks-recibidos") || document.getElementById("stat-piezas-total");
-    const elGastos = document.getElementById("stat-gastos-xno") || document.getElementById("stat-monto-liquidar");
-    const elEnviados = document.getElementById("stat-chunks-enviados");
-    const elIngresos = document.getElementById("stat-ingresos-xno");
-
-    if (elRecibidos) elRecibidos.innerText = `${window.p2pStats.chunksRecibidos.toFixed(0)} chunks`;
-    if (elGastos) elGastos.innerText = `${gastosXNO.toFixed(10)} XNO`;
-    if (elEnviados) elEnviados.innerText = `${window.p2pStats.chunksEnviados.toFixed(0)} chunks`;
-    if (elIngresos) elIngresos.innerText = `${ingresosXNO.toFixed(10)} XNO`;
+    window.addEventListener("load", register, { once: true });
   }
 }
 
 /**
- * 6. Logger visual unificado para Handshake y Red Nano
+ * Punto de entrada principal
  */
-function registrarHandshakeLog(msg, tipo = "info") {
-  const panelComponent = document.querySelector("nanflix-details-panel");
+function initApp() {
+  try {
+    // Fase 1: Restaurar sesión real y último catálogo verificado por PGP desde localStorage
+    loadSessionFromStorage();
+    loadCachedCatalogFromStorage();
 
-  if (panelComponent && typeof panelComponent.agregarLogHandshake === "function") {
-    panelComponent.agregarLogHandshake(msg, tipo);
-    return;
-  }
+    // Fase 2: Inicializar servicios y enlazar controladores
+    initServices();
+    initEventListeners();
 
-  const log = document.getElementById("handshake-log") || document.getElementById("logs");
-  if (log) {
-    const div = document.createElement("div");
-    div.className = tipo === "exito" ? "text-emerald-400" : tipo === "error" ? "text-rose-400" : "text-slate-400";
-    div.innerText = `[${new Date().toLocaleTimeString()}] ${msg}`;
-    log.appendChild(div);
-    log.scrollTop = log.scrollHeight;
+    // Fase 3: Hidratar vistas y resolver deep-links / protocolos PWA
+    hydrateUI();
+    handleLaunchParams();
+
+    // Fase 4: Registrar SW y sincronizar red Nano + catálogo firmado en segundo plano
+    registerServiceWorker();
+    syncProductionNetworkState();
+  } catch (err) {
+    console.error("[NANFLIX BOOT] Error crítico durante el arranque:", err);
   }
 }
 
-// Exposición global limpia
-window.registrarTransaccionP2P = registrarTransaccionP2P;
-window.actualizarMetricasLiquidacion = actualizarMetricasLiquidacion;
-window.registrarHandshakeLog = registrarHandshakeLog;
-window.hidratarEstadisticasDesdeBD = hidratarEstadisticasDesdeBD;
-window.iniciarServiciosNanoWallet = iniciarServiciosNanoWallet;
+initApp();
