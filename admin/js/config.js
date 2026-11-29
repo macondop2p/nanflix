@@ -16,12 +16,14 @@ export const ADMIN_CONFIG = Object.freeze({
 
   // Nuevo enlace /exec de Google Apps Script
   sheetsApi: Object.freeze({
-    endpoint: "https://script.google.com/macros/s/AKfycbzZeAYB4wQLK4mdnd9wa3ZYVZGLPfVpUHMQgU6jftnsC-g1Pq0uyIomcF0aU833vrzzdw/exec",
+    endpoint:
+      "https://script.google.com/macros/s/AKfycbzZeAYB4wQLK4mdnd9wa3ZYVZGLPfVpUHMQgU6jftnsC-g1Pq0uyIomcF0aU833vrzzdw/exec",
     timeoutMs: 15000
   }),
 
   // Trackers WebRTC compartidos con nanflix-pwa
   trackers: Object.freeze([
+    "ws://127.0.0.1:8000",
     "wss://tracker.openwebtorrent.com",
     "wss://tracker.btorrent.xyz",
     "wss://tracker.webtorrent.dev",
@@ -40,7 +42,8 @@ export const INITIAL_CATALOG_TEMPLATE = [
     type: "peliculas",
     genre: "NOIR",
     title: "LA ÚLTIMA BOBINA DE MEDIANOCHE",
-    synopsis: "Un proyeccionista nocturno descubre un rollo sin etiquetar que transmite bloques en vivo desde un cine clausurado.",
+    synopsis:
+      "Un proyeccionista nocturno descubre un rollo sin etiquetar que transmite bloques en vivo desde un cine clausurado.",
     year: "1998",
     duration: "114 MIN",
     format: "35MM MONO",

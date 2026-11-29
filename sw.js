@@ -1,9 +1,9 @@
 /* ========================================================================
    NANFLIX // 35MM - SERVICE WORKER (OFFLINE-FIRST PWA - PRODUCCIÓN)
-   ubicacion: nanflix-pwa/sw.js
+   ubicacion: sw.js (raíz de nanflix)
    ======================================================================== */
 
-const CACHE_VERSION = "nanflix-35mm-v1.1.1";
+const CACHE_VERSION = "nanflix-35mm-v1.2.0";
 const STATIC_CACHE = `static-${CACHE_VERSION}`;
 const VENDOR_CACHE = `vendor-${CACHE_VERSION}`;
 
@@ -14,14 +14,25 @@ const VENDOR_ASSETS = [
   "./libs/nanocurrency.min.js"
 ];
 
-// Shell PWA, estilos y módulos de aplicación
+// Shell PWA, estilos, iconografía y módulos de aplicación
 const APP_ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
   "./manifest.json",
-  "./icons/icon.svg",
+  "./icons/icon-192.png",
+  "./icons/icon-512.png",
+
+  // Hojas de estilo modulares (style/)
+  "./style/01-tokens-reset.css",
+  "./style/02-tickets-buttons.css",
+  "./style/03-shell-navigation.css",
+  "./style/04-catalog-cards.css",
+  "./style/05-gamification.css",
+  "./style/06-profile-security.css",
+  "./style/07-modals-projector.css",
+  "./style/08-responsive.css",
 
   // Módulos de UI (components/)
   "./components/ui-loader.js",
