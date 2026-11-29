@@ -1,11 +1,14 @@
 # 🎬 NanFlix — Cliente WebTorrent + Micropagos Nano (XNO)
 
-**NanFlix** es un cliente P2P de streaming multimedia que integra micropagos instantáneos y sin comisiones sobre la red **Nano (XNO)**. Permite a los usuarios transmitir contenido directamente desde el navegador (vía WebTorrent/WebRTC) mientras remuneran dinámicamente a los creadores y seeder nodos por pieza de contenido entregada.
+> **Nota de arquitectura y alcance:** **NanFlix** es un **prototipo de "vitrina"** dentro del ecosistema **Macondo P2P**, concebido para **probar y validar la tecnología** de streaming multimedia P2P en el navegador, la verificación criptográfica de catálogos y los micropagos instantáneos sin comisiones sobre **Nano (XNO)**. La infraestructura de red, nodos dedicados y *trackers* persistentes corresponde a una capa/aplicación hermana del ecosistema (**PTQVI**), mientras que NanFlix actúa como interfaz de consumo y experimentación cliente-side.
+
+**NanFlix** es un cliente P2P de streaming multimedia cliente-side que integra micropagos instantáneos y sin comisiones sobre la red **Nano (XNO)**. Permite a los usuarios reproducir contenido directamente desde el navegador (vía WebTorrent/WebRTC) mientras remuneran dinámicamente a los creadores y seeder nodos por pieza de contenido entregada.
 
 ---
 
 ## 🚀 Características Principales
 
+- **Prototipo de Vitrina dentro de Macondo P2P:** Diseñado para probar flujos reales de reproducción P2P, reparto de ingresos y gobernanza criptográfica sin depender de servidores centrales de video.
 - **Streaming P2P Multiplataforma:** Compatible con navegadores web de escritorio, clientes locales y como PWA en Android.
 - **Protocolo de Extensiones Wire (Handshake Nano):** Intercambio automático de direcciones `nano_` entre peers sobre el canal de datos WebRTC al iniciar la conexión.
 - **Gestión Dual de Billetera:**
