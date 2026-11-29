@@ -8,12 +8,49 @@ import { $, XNO_PER_CHK, logAdmin, xnoToChk, isValidNanoAddress } from "./utils.
 
 const SETTINGS_STORAGE_KEY = "nanflix_admin_network_settings_v1";
 const SESSION_SECRETS_KEY = "nanflix_admin_session_secrets_v1";
+const NANO_ADDR_STORAGE_KEY = "nanflix_admin_nano_addr";
+const NANO_SEED_SESSION_KEY = "nanflix_admin_nano_seed";
+const NANO_KEYTYPE_SESSION_KEY = "nanflix_admin_nano_keytype";
+const LOG_TAG = "[NANFLIX ADMIN // SETTINGS]";
+
+const DEFAULT_FALLBACK_TRACKERS = Object.freeze([
+  "wss://tracker.openwebtorrent.com",
+  "wss://tracker.btorrent.xyz",
+  "wss://tracker.webtorrent.dev",
+  "wss://tracker.files.fm:7073/announce"
+]);
+
+function logSettings(level, message, meta = null) {
+  const logger = console[level] || console.log;
+  if (meta !== null && meta !== undefined) {
+    logger(`${LOG_TAG} ${message}`, meta);
+  } else {
+    logger(`${LOG_TAG} ${message}`);
+  }
+}
+
+function getSessionSecretField(field) {
+  try {
+    const raw = sessionStorage.getItem(SESSION_SECRETS_KEY);
+    if (!raw) return "";
+    const parsed = JSON.parse(raw);
+    return String(parsed?.[field] || "");
+  } catch {
+    return "";
+  }
+}
 
 function getDefaultRuntimeSettings() {
+  const defaultRpc = ADMIN_CONFIG.dedicatedNode?.nanoRpcUrl || "http://127.0.0.1:7076";
   return {
-    theaterWallet: ADMIN_CONFIG.theaterWallet || "",
+    theaterWallet:
+      localStorage.getItem(NANO_ADDR_STORAGE_KEY) ||
+      ADMIN_CONFIG.theaterWallet ||
+      "",
     pricePerChunkXno: Number(ADMIN_CONFIG.dedicatedNode?.pricePerPieceXno) || XNO_PER_CHK,
-    nanoRpcUrl: ADMIN_CONFIG.dedicatedNode?.nanoRpcUrl || "http://127.0.0.1:7076",
+    nanoRpcPreset: defaultRpc,
+    nanoRpcUrl: defaultRpc,
+    nanoToApiKey: getSessionSecretField("nanoToApiKey"),
     dedicatedTracker: ADMIN_CONFIG.dedicatedNode?.trackerWsUrl || "ws://localhost:8000",
     dedicatedSeederApi: ADMIN_CONFIG.dedicatedNode?.seederHttpUrl || "http://127.0.0.1:9000/api",
     sheetsEndpoint: ADMIN_CONFIG.sheetsApi?.endpoint || ""
@@ -25,48 +62,73 @@ function loadRuntimeSettings() {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return defaults;
-    return { ...defaults, ...JSON.parse(raw) };
-  } catch (_) {
+    const parsed = JSON.parse(raw);
+    return {
+      ...defaults,
+      ...parsed,
+      // La API Key se prioriza desde sessionStorage volátil
+      nanoToApiKey: getSessionSecretField("nanoToApiKey") || parsed.nanoToApiKey || ""
+    };
+  } catch (err) {
+    logSettings("warn", "No se pudo leer configuración guardada; usando valores por defecto.", err);
     return defaults;
   }
 }
 
 let runtimeSettings = loadRuntimeSettings();
 
+/* ------------------------------------------------------------------------
+   1. ACCESORES DE ESTADO DE RED Y TRACKERS
+   ------------------------------------------------------------------------ */
+
 export function getRuntimeSettings() {
-  return runtimeSettings;
+  return {
+    ...runtimeSettings,
+    nanoToApiKey:
+      $("nanoToApiKeyInput")?.value.trim() ||
+      getSessionSecretField("nanoToApiKey") ||
+      runtimeSettings.nanoToApiKey ||
+      ""
+  };
 }
 
 export function setRuntimePricePerChunk(rate) {
-  runtimeSettings.pricePerChunkXno = rate;
+  const numeric = Number(rate);
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    logSettings("warn", `Tarifa por chunk ignorada por valor inválido: ${rate}`);
+    return runtimeSettings.pricePerChunkXno;
+  }
+  runtimeSettings.pricePerChunkXno = numeric;
+  return numeric;
 }
 
 export function getEffectiveTrackers() {
-  const base = Array.isArray(ADMIN_CONFIG.trackers)
+  const base = Array.isArray(ADMIN_CONFIG.trackers) && ADMIN_CONFIG.trackers.length
     ? [...ADMIN_CONFIG.trackers]
-    : [
-        "wss://tracker.openwebtorrent.com",
-        "wss://tracker.btorrent.xyz",
-        "wss://tracker.webtorrent.dev",
-        "wss://tracker.files.fm:7073/announce"
-      ];
+    : [...DEFAULT_FALLBACK_TRACKERS];
+
   const primary = String(runtimeSettings.dedicatedTracker || "").trim();
-  if (primary && !base.includes(primary)) {
-    base.unshift(primary);
-  }
-  return base;
+  const ordered = primary ? [primary, ...base] : base;
+
+  return [...new Set(ordered.map(u => String(u || "").trim()).filter(Boolean))];
 }
+
+/* ------------------------------------------------------------------------
+   2. INDICADORES DE SALUD EN BARRA SUPERIOR
+   ------------------------------------------------------------------------ */
 
 export function updateTopbarHealthPills() {
   const pgpPill = $("adminPgpStatus");
   const sheetsPill = $("sheetsStatus");
 
-  const hasPgpKey = $("adminPrivateKeyInput")?.value.includes("BEGIN PGP PRIVATE KEY BLOCK");
+  const hasPgpKey = Boolean(
+    $("adminPrivateKeyInput")?.value.includes("BEGIN PGP PRIVATE KEY BLOCK")
+  );
   if (pgpPill) {
     pgpPill.textContent = hasPgpKey
       ? `PGP: LLAVE CARGADA (${ADMIN_CONFIG.adminPgp?.shortId || "ADMIN"})`
       : `PGP: SIN LLAVE (${ADMIN_CONFIG.adminPgp?.shortId || "ADMIN"})`;
-    pgpPill.classList.toggle("pill-ok", Boolean(hasPgpKey));
+    pgpPill.classList.toggle("pill-ok", hasPgpKey);
     pgpPill.classList.toggle("pill-warn", !hasPgpKey);
   }
 
@@ -81,91 +143,195 @@ export function updateTopbarHealthPills() {
   }
 }
 
+/* ------------------------------------------------------------------------
+   3. HIDRATACIÓN Y PERSISTENCIA DE FORMULARIO Y SECRETOS DE SESIÓN
+   ------------------------------------------------------------------------ */
+
 export function hydrateSettingsForm() {
-  if ($("theaterWalletInput")) $("theaterWalletInput").value = runtimeSettings.theaterWallet;
-  if ($("pricePerChunkInput")) $("pricePerChunkInput").value = runtimeSettings.pricePerChunkXno;
-  if ($("nanoRpcUrlInput")) $("nanoRpcUrlInput").value = runtimeSettings.nanoRpcUrl;
-  if ($("dedicatedTrackerInput")) $("dedicatedTrackerInput").value = runtimeSettings.dedicatedTracker;
-  if ($("dedicatedSeederApiInput")) $("dedicatedSeederApiInput").value = runtimeSettings.dedicatedSeederApi;
-  if ($("sheetsEndpointInput")) $("sheetsEndpointInput").value = runtimeSettings.sheetsEndpoint;
+  const setVal = (id, val) => {
+    const el = $(id);
+    if (el) el.value = val ?? "";
+  };
+
+  setVal("theaterWalletInput", runtimeSettings.theaterWallet);
+  setVal("pricePerChunkInput", runtimeSettings.pricePerChunkXno);
+  setVal("nanoRpcPresetSelect", runtimeSettings.nanoRpcPreset || runtimeSettings.nanoRpcUrl);
+  setVal("nanoRpcUrlInput", runtimeSettings.nanoRpcUrl);
+  setVal("nanoToApiKeyInput", runtimeSettings.nanoToApiKey);
+  setVal("dedicatedTrackerInput", runtimeSettings.dedicatedTracker);
+  setVal("dedicatedSeederApiInput", runtimeSettings.dedicatedSeederApi);
+  setVal("sheetsEndpointInput", runtimeSettings.sheetsEndpoint);
 
   try {
     const rawSecrets = sessionStorage.getItem(SESSION_SECRETS_KEY);
     if (rawSecrets) {
       const secrets = JSON.parse(rawSecrets);
-      if (secrets.privateKey && $("adminPrivateKeyInput")) $("adminPrivateKeyInput").value = secrets.privateKey;
-      if (secrets.passphrase && $("adminPassphraseInput")) $("adminPassphraseInput").value = secrets.passphrase;
-      if (secrets.apiSecret && $("adminApiSecretInput")) $("adminApiSecretInput").value = secrets.apiSecret;
+      if (secrets.privateKey) setVal("adminPrivateKeyInput", secrets.privateKey);
+      if (secrets.passphrase) setVal("adminPassphraseInput", secrets.passphrase);
+      if (secrets.apiSecret) setVal("adminApiSecretInput", secrets.apiSecret);
+      if (secrets.nanoToApiKey) setVal("nanoToApiKeyInput", secrets.nanoToApiKey);
     }
-  } catch (_) {}
+  } catch (err) {
+    logSettings("warn", "No se pudieron restaurar secretos de sessionStorage.", err);
+  }
 
   updateTopbarHealthPills();
+  logSettings("debug", "Formulario de configuración hidratado.", {
+    rpcUrl: runtimeSettings.nanoRpcUrl,
+    hasNanoToKey: Boolean(runtimeSettings.nanoToApiKey),
+    hasWallet: Boolean(runtimeSettings.theaterWallet)
+  });
 }
 
 export function persistSessionSecretsIfEnabled() {
-  const remember = $("rememberInSessionCheck")?.checked;
+  const rememberEl = $("rememberInSessionCheck");
+  const remember = rememberEl ? rememberEl.checked : true;
+
   if (!remember) {
     sessionStorage.removeItem(SESSION_SECRETS_KEY);
     return;
   }
+
   try {
     sessionStorage.setItem(
       SESSION_SECRETS_KEY,
       JSON.stringify({
         privateKey: $("adminPrivateKeyInput")?.value || "",
         passphrase: $("adminPassphraseInput")?.value || "",
-        apiSecret: $("adminApiSecretInput")?.value || ""
+        apiSecret: $("adminApiSecretInput")?.value || "",
+        nanoToApiKey: $("nanoToApiKeyInput")?.value.trim() || ""
       })
     );
-  } catch (_) {}
+  } catch (err) {
+    logSettings("warn", "No se pudieron guardar secretos en sessionStorage.", err);
+  }
 }
 
 export function clearSessionSecrets() {
   sessionStorage.removeItem(SESSION_SECRETS_KEY);
-  if ($("adminPrivateKeyInput")) $("adminPrivateKeyInput").value = "";
-  if ($("adminPassphraseInput")) $("adminPassphraseInput").value = "";
-  if ($("adminApiSecretInput")) $("adminApiSecretInput").value = "";
+  sessionStorage.removeItem(NANO_SEED_SESSION_KEY);
+  sessionStorage.removeItem(NANO_KEYTYPE_SESSION_KEY);
+
+  runtimeSettings.nanoToApiKey = "";
+
+  ["adminPrivateKeyInput", "adminPassphraseInput", "adminApiSecretInput", "nanoToApiKeyInput", "adminNanoSecretInput"]
+    .forEach(id => {
+      if ($(id)) $(id).value = "";
+    });
+
   updateTopbarHealthPills();
-  logAdmin("Credenciales PGP y secreto API eliminados de la memoria RAM.");
+  logSettings("warn", "Credenciales PGP, secreto API, API Key nano.to y semilla Nano eliminados de RAM.");
+  logAdmin("Credenciales PGP, secretos API y claves de sesión eliminados de la memoria RAM.");
 }
 
 export function saveNetworkSettingsFromForm() {
-  const wallet = $("theaterWalletInput")?.value.trim();
-  if (wallet && !isValidNanoAddress(wallet)) {
-    alert("La Wallet Recolectora del Teatro no es una dirección Nano válida.");
-    return;
+  const rawWallet = $("theaterWalletInput")?.value.trim() || "";
+  const normalizedWallet = rawWallet ? rawWallet.replace(/^xrb_/i, "nano_").toLowerCase() : "";
+
+  if (normalizedWallet && !isValidNanoAddress(normalizedWallet)) {
+    logSettings("warn", `Dirección Nano rechazada al guardar: ${rawWallet}`);
+    alert("La dirección Nano del Admin no tiene un formato válido (nano_1... o nano_3...).");
+    return false;
   }
 
+  const parsedRate = Number($("pricePerChunkInput")?.value);
+  const pricePerChunkXno = Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : XNO_PER_CHK;
+  const nanoRpcUrl = $("nanoRpcUrlInput")?.value.trim() || "http://127.0.0.1:7076";
+  const nanoRpcPreset = $("nanoRpcPresetSelect")?.value || nanoRpcUrl;
+  const nanoToApiKey = $("nanoToApiKeyInput")?.value.trim() || "";
+
   runtimeSettings = {
-    theaterWallet: wallet || runtimeSettings.theaterWallet,
-    pricePerChunkXno: Number($("pricePerChunkInput")?.value) || XNO_PER_CHK,
-    nanoRpcUrl: $("nanoRpcUrlInput")?.value.trim() || "http://127.0.0.1:7076",
+    theaterWallet: normalizedWallet,
+    pricePerChunkXno,
+    nanoRpcPreset,
+    nanoRpcUrl,
+    nanoToApiKey,
     dedicatedTracker: $("dedicatedTrackerInput")?.value.trim() || "ws://localhost:8000",
     dedicatedSeederApi: $("dedicatedSeederApiInput")?.value.trim() || "http://127.0.0.1:9000/api",
     sheetsEndpoint: $("sheetsEndpointInput")?.value.trim() || runtimeSettings.sheetsEndpoint
   };
 
-  localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(runtimeSettings));
+  try {
+    // Guardar parámetros no sensibles en localStorage (excluyendo nanoToApiKey si no se marca recordar)
+    const persistable = { ...runtimeSettings, nanoToApiKey: "" };
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(persistable));
+
+    if (normalizedWallet) {
+      localStorage.setItem(NANO_ADDR_STORAGE_KEY, normalizedWallet);
+    } else {
+      localStorage.removeItem(NANO_ADDR_STORAGE_KEY);
+    }
+  } catch (err) {
+    logSettings("error", "Error guardando parámetros en localStorage.", err);
+  }
+
+  persistSessionSecretsIfEnabled();
   updateTopbarHealthPills();
+
   const chkPerChunk = xnoToChk(runtimeSettings.pricePerChunkXno);
-  logAdmin(`✔ Parámetros guardados (Tarifa: ${chkPerChunk} CHK = ${runtimeSettings.pricePerChunkXno} XNO/chunk).`);
+  logSettings("info", "Parámetros de red guardados.", {
+    theaterWallet: normalizedWallet || "(vacía)",
+    nanoRpcUrl,
+    hasNanoToKey: Boolean(nanoToApiKey),
+    chkPerChunk
+  });
+  logAdmin(`✔ Parámetros guardados (Tarifa: ${chkPerChunk} CHK = ${runtimeSettings.pricePerChunkXno} XNO/chunk | RPC: ${nanoRpcUrl}).`);
+  return true;
 }
+
+/* ------------------------------------------------------------------------
+   4. PRUEBA DE CONECTIVIDAD CON GOOGLE APPS SCRIPT
+   ------------------------------------------------------------------------ */
 
 export async function testSheetsConnection() {
   const endpoint = $("sheetsEndpointInput")?.value.trim() || runtimeSettings.sheetsEndpoint;
   if (!endpoint) {
     alert("Ingresa la URL /exec de Google Apps Script.");
-    return;
+    return false;
   }
+  if (!/^https:\/\/script\.google\.com\//i.test(endpoint)) {
+    logSettings("warn", `Endpoint Apps Script con dominio inusual: ${endpoint}`);
+  }
+
+  const btn = $("testSheetsConnectionBtn");
+  if (btn) btn.disabled = true;
+
+  const controller = new AbortController();
+  const timeoutMs = Number(ADMIN_CONFIG.sheetsApi?.timeoutMs) || 15000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
   try {
+    logSettings("info", `Probando conexión GET getCatalogPointer → ${endpoint}`);
     logAdmin("Probando conexión con Google Apps Script...");
-    const res = await fetch(`${endpoint}?action=getCatalogPointer`);
+
+    const url = new URL(endpoint);
+    url.searchParams.set("action", "getCatalogPointer");
+
+    const res = await fetch(url.toString(), { signal: controller.signal });
+    clearTimeout(timer);
+
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
     const data = await res.json();
-    logAdmin(`✔ Conexión Apps Script OK (Puntero actual: ${data?.pointer?.version || "sin versión"}).`);
-    alert("Conexión exitosa con Google Apps Script.");
+    if (data && data.ok === false) {
+      throw new Error(data.error || "Apps Script devolvió ok: false");
+    }
+
+    const version = data?.pointer?.version || data?.version || "sin versión publicada";
+    logSettings("info", `Conexión Apps Script verificada (versión: ${version}).`, data);
+    logAdmin(`✔ Conexión Apps Script OK (Puntero actual: ${version}).`);
+    alert(`Conexión exitosa con Google Apps Script (${version}).`);
+    return true;
   } catch (err) {
-    logAdmin(`ERROR probando Sheets: ${err.message}`);
-    alert("No se pudo conectar con Apps Script: " + err.message);
+    clearTimeout(timer);
+    const msg = err.name === "AbortError"
+      ? `Tiempo de espera agotado (${timeoutMs / 1000}s)`
+      : err.message;
+    logSettings("error", `Fallo probando Apps Script: ${msg}`, err);
+    logAdmin(`ERROR probando Sheets: ${msg}`);
+    alert(`No se pudo conectar con Apps Script: ${msg}`);
+    return false;
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }

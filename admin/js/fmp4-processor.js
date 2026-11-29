@@ -3,70 +3,98 @@
    ubicacion: nanflix-admin/js/fmp4-processor.js
    ======================================================================== */
 
-import { ADMIN_CONFIG } from "./config.js";
+import { getEffectiveTrackers } from "./settings-store.js";
 
 export const WIRE_CHUNK_BYTES = 16384; // 16 KB
 export const XNO_PER_CHK = 0.0000000001; // 1e-10 XNO
 
 const SLICE_READ_BYTES = 2 * 1024 * 1024; // 2 MB por bloque de lectura progresiva
-const SEED_TIMEOUT_MS = 25000;
+const SEED_TIMEOUT_MS = 90000; // 90 s para cálculo SHA-1 de rollos pesados (>500 MB)
+const VISIBLE_XNO_DECIMALS = 6; // Evita 0.0000 XNO en rollos de <100k chunks a tarifa base
+const LOG_TAG = "[NANFLIX ADMIN // FMP4-PROCESSOR]";
+
+const BOX_MVEX = [0x6d, 0x76, 0x65, 0x78]; // 'mvex'
+const BOX_MOOV = [0x6d, 0x6f, 0x6f, 0x76]; // 'moov'
+
+/* ------------------------------------------------------------------------
+   1. TELEMETRÍA Y UTILIDADES NUMÉRICAS
+   ------------------------------------------------------------------------ */
+
+function logFmp4(level, message, meta = null) {
+  const logger = console[level] || console.log;
+  if (meta !== null && meta !== undefined) {
+    logger(`${LOG_TAG} ${message}`, meta);
+  } else {
+    logger(`${LOG_TAG} ${message}`);
+  }
+}
 
 function roundExact(val, decimals = 10) {
   const num = Number(val);
   return Number.isFinite(num) ? Number(num.toFixed(decimals)) : 0;
 }
 
+/* ------------------------------------------------------------------------
+   2. CÁLCULO ECONÓMICO (CHUNKS 16 KB ↔ CHK ↔ XNO)
+   ------------------------------------------------------------------------ */
+
 /**
  * Calcula los bloques de 16 KB y las tarifas exactas en XNO y CHK.
  */
 export function computeReelPricingMetrics(totalBytes, pricePerChunkXno = XNO_PER_CHK, durationMinutes = 90) {
-  const totalChunks16KB = Math.ceil(totalBytes / WIRE_CHUNK_BYTES);
+  const safeBytes = Math.max(0, Number(totalBytes) || 0);
+  const totalChunks16KB = Math.ceil(safeBytes / WIRE_CHUNK_BYTES);
   const effectiveRateXno = Number(pricePerChunkXno) > 0 ? Number(pricePerChunkXno) : XNO_PER_CHK;
   const safeMinutes = Math.max(1, Number(durationMinutes) || 90);
 
   const exactTotalXno = roundExact(totalChunks16KB * effectiveRateXno, 10);
-  const visibleTotalXno = roundExact(exactTotalXno, 4);
+  const visibleTotalXno = roundExact(exactTotalXno, VISIBLE_XNO_DECIMALS);
   const exactRatePerMinXno = roundExact(exactTotalXno / safeMinutes, 10);
-  const visibleRatePerMinXno = roundExact(exactRatePerMinXno, 4);
+  const visibleRatePerMinXno = roundExact(exactRatePerMinXno, VISIBLE_XNO_DECIMALS);
 
+  const chkPerChunk = Math.round(effectiveRateXno / XNO_PER_CHK);
   const totalChk = Math.round(exactTotalXno / XNO_PER_CHK);
   const chkPerMin = Math.round(totalChk / safeMinutes);
 
   return {
-    totalBytes,
+    wireChunkBytes: WIRE_CHUNK_BYTES,
+    totalBytes: safeBytes,
     totalChunks16KB,
     pricePerChunkXno: roundExact(effectiveRateXno, 12),
+    chkPerChunk,
+    totalChk,
+    chkPerMin,
     exactTotalXno,
     visibleTotalXno,
     exactRatePerMinXno,
-    visibleRatePerMinXno,
-    totalChk,
-    chkPerMin
+    visibleRatePerMinXno
   };
 }
 
+/* ------------------------------------------------------------------------
+   3. ORQUESTADOR PRINCIPAL: FRAGMENTACIÓN + SIEMBRA P2P + MÉTRICAS
+   ------------------------------------------------------------------------ */
+
 /**
  * Fragmenta un archivo MP4 (H.264 8-bit + AAC) a fMP4 con cabecera moov multipista unificada,
- * lo siembra en WebTorrent y devuelve magnetURI + métricas exactas de Chunks, XNO y CHK.
+ * lo siembra en WebTorrent usando los trackers activos (incluido PTQVI local)
+ * y devuelve magnetURI + métricas exactas de Chunks, XNO y CHK.
  */
 export async function processAndSeedReelVideo(file, {
   torrentClient,
   pricePerChunkXno = XNO_PER_CHK,
-  durationMinutes = 90,
+  durationMinutes = null,
   onProgress
 } = {}) {
-  if (!file) {
-    throw new Error("Selecciona primero un archivo de video (.mp4).");
-  }
-  if (/_fmp4\.mp4$/i.test(file.name)) {
-    throw new Error(`El archivo "${file.name}" ya está fragmentado (_FMP4). Selecciona el .mp4 original.`);
-  }
-  if (!window.MP4Box) {
-    throw new Error("Librería mp4box.all.min.js no cargada en nanflix-admin.");
-  }
-  if (!torrentClient) {
-    throw new Error("Cliente WebTorrent administrativo no inicializado.");
-  }
+  const tStart = performance.now();
+
+  assertValidProcessingInputs(file, torrentClient);
+
+  logFmp4("info", `Iniciando pipeline fMP4 para "${file.name}"`, {
+    originalSizeMB: Number((file.size / (1024 * 1024)).toFixed(2)),
+    pricePerChunkXno,
+    requestedDurationMinutes: durationMinutes
+  });
 
   const report = (pct, label) => {
     if (typeof onProgress === "function") {
@@ -77,52 +105,139 @@ export async function processAndSeedReelVideo(file, {
   report(5, "Inspeccionando cabecera ISO BMFF y códecs...");
 
   // 1. Fragmentación progresiva en memoria con MP4Box + fusión de cabecera moov
-  const fmp4File = await fragmentMp4ToFmp4File(file, pct => {
+  const { fmp4File, mediaMeta } = await fragmentMp4ToFmp4File(file, pct => {
     report(5 + Math.round(pct * 0.75), `Fragmentando fMP4 (${pct}%)...`);
   });
 
-  report(85, "Sembrando rollo fMP4 en swarm WebTorrent...");
+  report(85, "Sembrando rollo fMP4 en swarm WebTorrent (trackers activos)...");
 
-  // 2. Siembra automática en WebTorrent para obtener magnetURI e infoHash
+  // 2. Siembra automática en WebTorrent con getEffectiveTrackers() (PTQVI + comunitarios)
   const torrent = await seedFmp4FileInSwarm(torrentClient, fmp4File);
 
   report(95, "Calculando chunks de 16 KB y tarifas XNO / CHK...");
 
-  // 3. Cálculo económico exacto por bloques de 16 KB
-  const metrics = computeReelPricingMetrics(fmp4File.size, pricePerChunkXno, durationMinutes);
+  // 3. Priorizar duración real detectada en el contenedor si no se forzó manualmente
+  const effectiveDurationMin = Number(durationMinutes) > 0
+    ? Number(durationMinutes)
+    : mediaMeta.durationMinutes;
+
+  const metrics = computeReelPricingMetrics(fmp4File.size, pricePerChunkXno, effectiveDurationMin);
+  const elapsedSec = ((performance.now() - tStart) / 1000).toFixed(2);
 
   report(100, "Rollo fMP4 listo y sembrándose en cabina.");
 
-  return {
+  const output = {
     fileName: fmp4File.name,
     fmp4File,
     magnetURI: torrent.magnetURI,
     infoHash: torrent.infoHash,
+    detectedDurationMinutes: mediaMeta.durationMinutes,
+    detectedDurationSeconds: mediaMeta.durationSeconds,
+    mimeCodec: mediaMeta.mimeCodec,
+    mseSupportedLocally: mediaMeta.mseSupportedLocally,
     ...metrics
   };
+
+  logFmp4("info", `Pipeline completado en ${elapsedSec}s → "${fmp4File.name}"`, {
+    infoHash: output.infoHash,
+    durationMin: effectiveDurationMin,
+    totalChunks16KB: output.totalChunks16KB,
+    totalChk: output.totalChk,
+    exactTotalXno: output.exactTotalXno,
+    visibleTotalXno: output.visibleTotalXno
+  });
+
+  return output;
 }
 
+function assertValidProcessingInputs(file, torrentClient) {
+  if (!file) {
+    logFmp4("warn", "Abortado: no se recibió ningún archivo de video.");
+    throw new Error("Selecciona primero un archivo de video (.mp4).");
+  }
+  if (/_fmp4\.mp4$/i.test(file.name)) {
+    logFmp4("warn", `Abortado: el archivo "${file.name}" ya posee sufijo _FMP4.`);
+    throw new Error(`El archivo "${file.name}" ya está fragmentado (_FMP4). Selecciona el .mp4 original.`);
+  }
+  if (!window.MP4Box) {
+    logFmp4("error", "Dependencia faltante: window.MP4Box no está disponible.");
+    throw new Error("Librería mp4box.all.min.js no cargada en nanflix-admin.");
+  }
+  if (!torrentClient) {
+    logFmp4("error", "Dependencia faltante: torrentClient no inicializado.");
+    throw new Error("Cliente WebTorrent administrativo no inicializado.");
+  }
+}
+
+/* ------------------------------------------------------------------------
+   4. SIEMBRA EN SWARM WEBTORRENT
+   ------------------------------------------------------------------------ */
+
 function seedFmp4FileInSwarm(torrentClient, fmp4File) {
-  const trackers = ADMIN_CONFIG.trackers || [
-    "ws://localhost:8000",
-    "wss://tracker.openwebtorrent.com",
-    "wss://tracker.btorrent.xyz",
-    "wss://tracker.webtorrent.dev"
-  ];
+  const trackers = getEffectiveTrackers();
+  const seedStart = performance.now();
+
+  logFmp4("info", `Sembrando "${fmp4File.name}" en WebTorrent (${trackers.length} trackers)...`, {
+    trackers,
+    sizeMB: Number((fmp4File.size / (1024 * 1024)).toFixed(2)),
+    timeoutMs: SEED_TIMEOUT_MS
+  });
 
   return new Promise((resolve, reject) => {
+    let settled = false;
+
     const timeout = setTimeout(() => {
-      reject(new Error("Tiempo agotado al sembrar el archivo fMP4 en WebTorrent."));
+      if (settled) return;
+      settled = true;
+      logFmp4("error", `Timeout (${SEED_TIMEOUT_MS} ms) sembrando "${fmp4File.name}".`);
+      reject(new Error(`Tiempo agotado (${SEED_TIMEOUT_MS / 1000}s) al sembrar el archivo fMP4 en WebTorrent.`));
     }, SEED_TIMEOUT_MS);
 
     torrentClient.seed(fmp4File, { announce: trackers }, seededTorrent => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timeout);
+
+      const elapsedMs = (performance.now() - seedStart).toFixed(0);
+      logFmp4("info", `Siembra activa en ${elapsedMs} ms | infoHash: ${seededTorrent.infoHash}`, {
+        pieceLength: seededTorrent.pieceLength,
+        magnetURI: seededTorrent.magnetURI
+      });
+
       resolve(seededTorrent);
     });
   });
 }
 
+/* ------------------------------------------------------------------------
+   5. VALIDACIÓN DE PISTAS Y FRAGMENTACIÓN ISO BMFF (MP4BOX)
+   ------------------------------------------------------------------------ */
+
 function validateAndConfigureTracks(mp4boxfile, info) {
+  const durationSeconds = info.duration && info.timescale
+    ? Number((info.duration / info.timescale).toFixed(2))
+    : 0;
+  const durationMinutes = durationSeconds > 0
+    ? Math.max(1, Math.round(durationSeconds / 60))
+    : 90;
+
+  logFmp4("debug", "Metadatos ISO BMFF extraídos por MP4Box:", {
+    isFragmented: info.isFragmented,
+    durationSeconds,
+    durationMinutes,
+    videoTracks: info.videoTracks?.map(t => ({
+      id: t.id,
+      codec: t.codec,
+      width: t.video?.width,
+      height: t.video?.height
+    })),
+    audioTracks: info.audioTracks?.map(t => ({
+      id: t.id,
+      codec: t.codec,
+      sampleRate: t.audio?.sample_rate
+    }))
+  });
+
   if (info.isFragmented) {
     throw new Error("El archivo seleccionado ya viene fragmentado. Usa el .mp4 estándar exportado desde HandBrake.");
   }
@@ -139,8 +254,9 @@ function validateAndConfigureTracks(mp4boxfile, info) {
     throw new Error(`Códec de video incompatible con MSE (${vCodec}). Exporta en H.264 (avc1).`);
   }
 
-  if (/^avc1\.6e/i.test(vCodec)) {
-    throw new Error(`Video H.264 10-bit (${vCodec}) no soportado en web. Exporta en 8-bit (yuv420p).`);
+  // Bloquear perfiles 10-bit / 4:2:2 / 4:4:4 (High 10 = 0x6e, High 4:2:2 = 0x7a, High 4:4:4 = 0xf4)
+  if (/^avc1\.(6e|7a|f4)/i.test(vCodec)) {
+    throw new Error(`Perfil H.264 (${vCodec}) no soportado en navegadores web. Exporta en 8-bit (yuv420p).`);
   }
 
   const aCodec = String(audioTrack?.codec || "");
@@ -150,13 +266,24 @@ function validateAndConfigureTracks(mp4boxfile, info) {
     );
   }
 
+  const mimeCodec = `video/mp4; codecs="${vCodec}, ${aCodec}"`;
+  const mseSupportedLocally = typeof MediaSource !== "undefined" && MediaSource.isTypeSupported(mimeCodec);
+
+  if (!mseSupportedLocally) {
+    logFmp4(
+      "warn",
+      `Este navegador/SO no reporta soporte MSE local para ${mimeCodec}, pero el contenedor fMP4 generado será válido para clientes con soporte H.264/AAC.`
+    );
+  }
+
   // Configurar segmentos alineados de ~2 segundos en video y audio (descarta subtítulos/capítulos)
   const fps = videoTrack.nb_samples && videoTrack.duration && videoTrack.timescale
     ? Math.max(1, Math.round(videoTrack.nb_samples / (videoTrack.duration / videoTrack.timescale)))
     : 24;
 
+  const videoSamplesPerFrag = fps * 2;
   mp4boxfile.setSegmentOptions(videoTrack.id, null, {
-    nbSamples: fps * 2,
+    nbSamples: videoSamplesPerFrag,
     rapAlignement: true
   });
 
@@ -165,32 +292,56 @@ function validateAndConfigureTracks(mp4boxfile, info) {
   mp4boxfile.setSegmentOptions(audioTrack.id, null, {
     nbSamples: audioSamplesPerFrag
   });
+
+  logFmp4(
+    "info",
+    `Pistas validadas (~2s/frag): Video=${vCodec} (${fps} fps, ${videoSamplesPerFrag} samples) | Audio=${aCodec} (${audioSampleRate} Hz) | Duración=${durationMinutes} min`
+  );
+
+  return {
+    durationSeconds,
+    durationMinutes,
+    mimeCodec,
+    mseSupportedLocally
+  };
 }
 
 function fragmentMp4ToFmp4File(sourceFile, onPct) {
   return new Promise((resolve, reject) => {
     const mp4boxfile = window.MP4Box.createFile();
-    const outputChunks = [];
+    let outputChunks = [];
+    let segmentCount = 0;
     let initialized = false;
     let failed = false;
+    let lastLoggedMilestone = -1;
+    let mediaMeta = {
+      durationSeconds: 0,
+      durationMinutes: 90,
+      mimeCodec: 'video/mp4; codecs="avc1.42E01E, mp4a.40.2"',
+      mseSupportedLocally: true
+    };
 
     const fail = err => {
       if (failed) return;
       failed = true;
-      reject(err instanceof Error ? err : new Error(String(err)));
+      outputChunks = [];
+      const errorObj = err instanceof Error ? err : new Error(String(err));
+      logFmp4("error", `Fallo durante fragmentación MP4Box: ${errorObj.message}`, errorObj);
+      reject(errorObj);
     };
 
     mp4boxfile.onError = err => fail(`Error MP4Box: ${err}`);
 
     mp4boxfile.onReady = info => {
       try {
-        validateAndConfigureTracks(mp4boxfile, info);
+        mediaMeta = validateAndConfigureTracks(mp4boxfile, info);
 
         const initSegs = mp4boxfile.initializeSegmentation();
         const unifiedInitBuffer = mergeInitSegmentsToSingleMoov(initSegs);
         outputChunks.push(unifiedInitBuffer);
 
         initialized = true;
+        logFmp4("debug", `Segmentación inicializada (${initSegs.length} pista(s) → cabecera unificada de ${unifiedInitBuffer.byteLength} bytes).`);
         mp4boxfile.start();
       } catch (err) {
         fail(err);
@@ -200,6 +351,7 @@ function fragmentMp4ToFmp4File(sourceFile, onPct) {
     mp4boxfile.onSegment = (id, _user, buffer, sampleNum) => {
       if (failed) return;
       outputChunks.push(buffer);
+      segmentCount += 1;
       if (typeof mp4boxfile.releaseUsedSamples === "function") {
         mp4boxfile.releaseUsedSamples(id, sampleNum);
       }
@@ -219,8 +371,15 @@ function fragmentMp4ToFmp4File(sourceFile, onPct) {
             ? nextOffset
             : offset + buf.byteLength;
 
+          const pct = Math.min(99, Math.round((offset / sourceFile.size) * 100));
+          const milestone = Math.floor(pct / 25) * 25;
+          if (milestone > lastLoggedMilestone && milestone > 0) {
+            lastLoggedMilestone = milestone;
+            logFmp4("debug", `Lectura y fragmentación ISO BMFF: ${milestone}% (${segmentCount} fragmentos moof/mdat generados)`);
+          }
+
           if (typeof onPct === "function") {
-            onPct(Math.min(99, Math.round((offset / sourceFile.size) * 100)));
+            onPct(pct);
           }
         }
 
@@ -234,18 +393,71 @@ function fragmentMp4ToFmp4File(sourceFile, onPct) {
 
         const cleanBase = sourceFile.name.replace(/\.[^/.]+$/, "");
         const fmp4Blob = new Blob(outputChunks, { type: "video/mp4" });
+        outputChunks = []; // Liberar buffers intermedios de RAM inmediatamente
+
         const fmp4File = new File([fmp4Blob], `${cleanBase}_FMP4.mp4`, {
           type: "video/mp4",
           lastModified: Date.now()
         });
 
+        logFmp4("info", `Archivo fMP4 ensamblado en memoria: "${fmp4File.name}"`, {
+          segmentCount,
+          originalBytes: sourceFile.size,
+          fmp4Bytes: fmp4File.size,
+          overheadKB: Number(((fmp4File.size - sourceFile.size) / 1024).toFixed(2))
+        });
+
         onPct?.(100);
-        resolve(fmp4File);
+        resolve({ fmp4File, mediaMeta });
       } catch (err) {
         fail(err);
       }
     })();
   });
+}
+
+/* ------------------------------------------------------------------------
+   6. CONSTRUCCIÓN DE ÁTOMOS ISO BMFF ([ftyp + moov] UNIFICADO)
+   ------------------------------------------------------------------------ */
+
+function parseIsoBoxes(uint8View) {
+  const view = new DataView(uint8View.buffer, uint8View.byteOffset, uint8View.byteLength);
+  const boxes = [];
+  let off = 0;
+
+  while (off + 8 <= uint8View.byteLength) {
+    const size = view.getUint32(off);
+    const type = String.fromCharCode(
+      uint8View[off + 4],
+      uint8View[off + 5],
+      uint8View[off + 6],
+      uint8View[off + 7]
+    );
+    if (size < 8 || off + size > uint8View.byteLength) break;
+    boxes.push({
+      type,
+      offset: off,
+      size,
+      data: uint8View.subarray(off, off + size)
+    });
+    off += size;
+  }
+
+  return boxes;
+}
+
+function buildIsoBox(fourCCBytes, childArrays) {
+  const totalSize = 8 + childArrays.reduce((acc, u8) => acc + u8.byteLength, 0);
+  const box = new Uint8Array(totalSize);
+  new DataView(box.buffer).setUint32(0, totalSize);
+  box.set(fourCCBytes, 4);
+
+  let pos = 8;
+  for (const part of childArrays) {
+    box.set(part, pos);
+    pos += part.byteLength;
+  }
+  return box;
 }
 
 /**
@@ -257,90 +469,60 @@ function mergeInitSegmentsToSingleMoov(initSegs) {
     throw new Error("MP4Box no generó segmentos de inicialización.");
   }
   if (initSegs.length === 1) {
+    logFmp4("debug", "Solo 1 segmento de inicialización detectado; omitiendo fusión moov.");
     return initSegs[0].buffer;
   }
 
-  const parseTopBoxes = buf => {
-    const view = new DataView(buf);
-    const bytes = new Uint8Array(buf);
-    const boxes = [];
-    let off = 0;
-
-    while (off + 8 <= bytes.length) {
-      const size = view.getUint32(off);
-      const type = String.fromCharCode(bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]);
-      if (size < 8 || off + size > bytes.length) break;
-      boxes.push({ type, offset: off, size, data: bytes.subarray(off, off + size) });
-      off += size;
-    }
-    return boxes;
-  };
-
-  const primaryBoxes = parseTopBoxes(initSegs[0].buffer);
+  const primaryBoxes = parseIsoBoxes(new Uint8Array(initSegs[0].buffer));
   const ftypBox = primaryBoxes.find(b => b.type === "ftyp");
   const primaryMoov = primaryBoxes.find(b => b.type === "moov");
   if (!primaryMoov) return initSegs[0].buffer;
 
-  const moovInner = parseTopBoxes(primaryMoov.data.slice(8).buffer);
+  const moovInner = parseIsoBoxes(primaryMoov.data.subarray(8));
   const mvhdBox = moovInner.find(b => b.type === "mvhd");
   const primaryTraks = moovInner.filter(b => b.type === "trak");
   const primaryMvex = moovInner.find(b => b.type === "mvex");
-  const mvexChildren = primaryMvex ? parseTopBoxes(primaryMvex.data.slice(8).buffer) : [];
+  const mvexChildren = primaryMvex ? parseIsoBoxes(primaryMvex.data.subarray(8)) : [];
 
   const extraTraks = [];
   const extraTrex = [];
 
   for (let i = 1; i < initSegs.length; i++) {
-    const secBoxes = parseTopBoxes(initSegs[i].buffer);
+    const secBoxes = parseIsoBoxes(new Uint8Array(initSegs[i].buffer));
     const secMoov = secBoxes.find(b => b.type === "moov");
     if (!secMoov) continue;
 
-    const secInner = parseTopBoxes(secMoov.data.slice(8).buffer);
+    const secInner = parseIsoBoxes(secMoov.data.subarray(8));
     extraTraks.push(...secInner.filter(b => b.type === "trak"));
 
     const secMvex = secInner.find(b => b.type === "mvex");
     if (secMvex) {
-      const secMvexInner = parseTopBoxes(secMvex.data.slice(8).buffer);
+      const secMvexInner = parseIsoBoxes(secMvex.data.subarray(8));
       extraTrex.push(...secMvexInner.filter(b => b.type === "trex"));
     }
   }
 
-  // Reconstruir mvex unificado (mehd + trex #1 + trex #2)
-  const allMvexParts = [...mvexChildren, ...extraTrex];
-  const mvexTotalSize = 8 + allMvexParts.reduce((acc, b) => acc + b.size, 0);
-  const newMvex = new Uint8Array(mvexTotalSize);
-  new DataView(newMvex.buffer).setUint32(0, mvexTotalSize);
-  newMvex.set([0x6d, 0x76, 0x65, 0x78], 4); // 'mvex'
+  const newMvex = buildIsoBox(BOX_MVEX, [
+    ...mvexChildren.map(b => b.data),
+    ...extraTrex.map(b => b.data)
+  ]);
 
-  let pos = 8;
-  for (const part of allMvexParts) {
-    newMvex.set(part.data, pos);
-    pos += part.size;
-  }
-
-  // Reconstruir moov unificado (mvhd + trak #1 + trak #2 + mvex)
-  const moovParts = [
+  const newMoov = buildIsoBox(BOX_MOOV, [
     ...(mvhdBox ? [mvhdBox.data] : []),
     ...primaryTraks.map(t => t.data),
     ...extraTraks.map(t => t.data),
     newMvex
-  ];
-  const moovTotalSize = 8 + moovParts.reduce((acc, u8) => acc + u8.byteLength, 0);
-  const newMoov = new Uint8Array(moovTotalSize);
-  new DataView(newMoov.buffer).setUint32(0, moovTotalSize);
-  newMoov.set([0x6d, 0x6f, 0x6f, 0x76], 4); // 'moov'
+  ]);
 
-  pos = 8;
-  for (const part of moovParts) {
-    newMoov.set(part, pos);
-    pos += part.byteLength;
-  }
-
-  // Concatenar ftyp + nuevo moov unificado
   const ftypBytes = ftypBox ? ftypBox.data : new Uint8Array(0);
   const finalInit = new Uint8Array(ftypBytes.byteLength + newMoov.byteLength);
   finalInit.set(ftypBytes, 0);
   finalInit.set(newMoov, ftypBytes.byteLength);
+
+  logFmp4("debug", "Átomos [ftyp + moov] fusionados correctamente para MediaSource.", {
+    totalTraks: primaryTraks.length + extraTraks.length,
+    initHeaderBytes: finalInit.byteLength
+  });
 
   return finalInit.buffer;
 }

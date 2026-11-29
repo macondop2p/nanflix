@@ -19,8 +19,34 @@ import {
   computeChunkPricingMetrics,
   inspectTorrentMetadata
 } from "./pricing-swarm.js";
+import { payAndNotifyPtqviReplication, fetchPtqviNodeInfo } from "./ptqvi-notifier.js";
 
+const SAFE_BG_REGEX = /^(linear-gradient\([#a-zA-Z0-9(),.\s%-]+\)|#[0-9a-fA-F]{3,8})$/;
+const DEFAULT_PTQVI_REPLICATION_FEE_XNO = 0.0001;
 let jsonSyncDebounceTimer = null;
+
+function extractInfoHashFromMagnet(magnetURI) {
+  const match = String(magnetURI || "").match(/xt=urn:btih:([a-zA-Z0-9]+)/i);
+  return match ? match[1].toLowerCase() : "";
+}
+
+function sanitizeCardBg(bg) {
+  const clean = String(bg || "").trim();
+  return SAFE_BG_REGEX.test(clean)
+    ? clean
+    : "linear-gradient(135deg, #2a180d 0%, #121212 100%)";
+}
+
+function resolveActivePtqviApi(fallbackUrl = "") {
+  const settings = getRuntimeSettings();
+  const raw = String(
+    settings.dedicatedSeederApi ||
+    fallbackUrl ||
+    ADMIN_CONFIG.dedicatedNode?.seederHttpUrl ||
+    "http://127.0.0.1:9000/api"
+  ).trim();
+  return raw.replace(/\/+$/, "");
+}
 
 export function getCatalogArrayFromEditor() {
   const raw = $("catalogJsonEditor")?.value || "[]";
@@ -154,6 +180,7 @@ export function openReelModal(index = -1) {
     $("reelChunksInput").value = Number(item.totalChunks16KB || 0);
     $("reelSynopsisInput").value = item.synopsis || "";
     modal.dataset.cachedTotalBytes = String(item.totalBytes || 0);
+    modal.dataset.cachedInfoHash = String(item.infoHash || "");
   } else {
     const list = getCatalogArrayFromEditor();
     $("reelTitleInput").value = "";
@@ -169,6 +196,7 @@ export function openReelModal(index = -1) {
     $("reelChunksInput").value = "0";
     $("reelSynopsisInput").value = "";
     modal.dataset.cachedTotalBytes = "0";
+    modal.dataset.cachedInfoHash = "";
   }
 
   modal.showModal();
@@ -198,6 +226,7 @@ export async function handleInspectModalMagnet() {
     $("reelChunksInput").value = pricing.totalChunks16KB;
     $("reelRatePerMinInput").value = pricing.visibleRatePerMinXno.toFixed(4);
     $("reelEditorModal").dataset.cachedTotalBytes = String(meta.totalBytes);
+    $("reelEditorModal").dataset.cachedInfoHash = String(meta.infoHash || "");
 
     if (!$("reelTitleInput").value.trim() && meta.name) {
       $("reelTitleInput").value = meta.name.replace(/\.[^.]+$/, "").toUpperCase();
@@ -214,10 +243,60 @@ export async function handleInspectModalMagnet() {
   }
 }
 
-export function handleSaveReelForm(e) {
-  e.preventDefault();
+/**
+ * Monitorea en segundo plano la descarga P2P directa Admin -> PTQVI
+ * hasta confirmar que el archivo fMP4 quedó persistido al 100% en disco.
+ */
+function monitorPtqviDirectReplication(infoHash, title, fallbackApiUrl = "") {
+  if (!infoHash) return;
+  const targetHash = String(infoHash).toLowerCase();
+  let attempts = 0;
+  const maxAttempts = 240; // hasta ~10 min para archivos grandes en LAN/WebRTC
+  let lastReportedProgress = -1;
+
+  const timer = setInterval(async () => {
+    attempts += 1;
+    if (attempts > maxAttempts) {
+      clearInterval(timer);
+      logAdmin(
+        `⏱ Tiempo de sondeo agotado para "${title}" (${targetHash.slice(0, 12)}...). PTQVI sigue descargando en segundo plano.`
+      );
+      return;
+    }
+
+    try {
+      const apiBaseUrl = resolveActivePtqviApi(fallbackApiUrl);
+      const status = await fetchPtqviNodeInfo(apiBaseUrl);
+      const torrents = status?.p2p?.torrents || [];
+      const match = torrents.find(
+        t => String(t.infoHash || "").toLowerCase() === targetHash
+      );
+
+      if (match) {
+        const pct = Number(match.progress) || 0;
+        if (pct >= 100) {
+          clearInterval(timer);
+          logAdmin(
+            `✅ Replicación completa Admin → PTQVI para "${title}" (${targetHash.slice(0, 12)}...). El nodo dedicado ya siembra de forma autónoma.`
+          );
+        } else if (pct > 0 && Math.floor(pct / 25) > Math.floor(lastReportedProgress / 25)) {
+          lastReportedProgress = pct;
+          logAdmin(
+            `📡 Replicando "${title}" a PTQVI: ${pct.toFixed(1)}% (${match.downloadSpeedKB || 0} KB/s | Peers: ${match.numPeers || 0})`
+          );
+        }
+      }
+    } catch (_) {
+      // Continuar sondeo silencioso
+    }
+  }, 2500);
+}
+
+export async function handleSaveReelForm(e, fmp4Metrics = null) {
+  e?.preventDefault?.();
   const settings = getRuntimeSettings();
   const modal = $("reelEditorModal");
+  const submitBtn = modal?.querySelector('button[type="submit"]');
   const index = Number($("reelIndexInput").value);
   const title = $("reelTitleInput").value.trim();
   const magnetURI = $("reelMagnetInput").value.trim();
@@ -225,27 +304,37 @@ export function handleSaveReelForm(e) {
 
   if (!title || !magnetURI.startsWith("magnet:?xt=urn:btih:")) {
     alert("Ingresa un título y un enlace magnético válido (magnet:?xt=urn:btih:...).");
-    return;
+    return false;
   }
   if (creatorWallet && !isValidNanoAddress(creatorWallet)) {
     alert("La dirección Nano del creador (creatorWallet) no tiene un formato válido.");
-    return;
+    return false;
   }
 
   const list = getCatalogArrayFromEditor();
   const existing = index >= 0 ? list[index] : {};
-  const totalBytes = Number(modal?.dataset.cachedTotalBytes || existing.totalBytes || 0);
+  const totalBytes = Number(
+    fmp4Metrics?.totalBytes || modal?.dataset.cachedTotalBytes || existing.totalBytes || 0
+  );
   const duration = $("reelDurationInput").value.trim() || "90 MIN";
   const pricing = computeChunkPricingMetrics({
     totalBytes,
     durationMinutes: parseDurationMinutes(duration),
-    pricePerChunkXno: settings.pricePerChunkXno
+    pricePerChunkXno: fmp4Metrics?.pricePerChunkXno || settings.pricePerChunkXno
   });
 
   const manualVisibleRate = Number($("reelRatePerMinInput").value);
   const resolvedVisibleRate = Number.isFinite(manualVisibleRate) && manualVisibleRate >= 0
     ? manualVisibleRate
     : pricing.visibleRatePerMinXno;
+
+  const resolvedInfoHash = (
+    fmp4Metrics?.infoHash ||
+    modal?.dataset.cachedInfoHash ||
+    extractInfoHashFromMagnet(magnetURI) ||
+    existing.infoHash ||
+    ""
+  ).toLowerCase();
 
   const updatedReel = {
     ...existing,
@@ -261,22 +350,23 @@ export function handleSaveReelForm(e) {
     licenseMode: $("reelLicenseSelect").value,
     creatorWallet,
     magnetURI,
+    infoHash: resolvedInfoHash,
     totalBytes: pricing.totalBytes,
     wireChunkBytes: pricing.wireChunkBytes,
-    totalChunks16KB: Number($("reelChunksInput").value) || pricing.totalChunks16KB,
+    totalChunks16KB: fmp4Metrics?.totalChunks16KB || Number($("reelChunksInput").value) || pricing.totalChunks16KB,
     pricePerChunkXno: pricing.pricePerChunkXno,
     chkPerChunk: pricing.chkPerChunk,
-    totalChk: pricing.totalChk,
+    totalChk: fmp4Metrics?.totalChk || pricing.totalChk,
     chkPerMin: pricing.totalChk > 0 ? pricing.chkPerMin : xnoToChk(resolvedVisibleRate),
     ratePerMin: resolvedVisibleRate,
-    visibleTotalXno: pricing.visibleTotalXno,
+    visibleTotalXno: fmp4Metrics?.visibleTotalXno ?? pricing.visibleTotalXno,
     exactRatePerMinXno: pricing.exactRatePerMinXno,
-    exactTotalXno: pricing.exactTotalXno,
+    exactTotalXno: fmp4Metrics?.exactTotalXno ?? pricing.exactTotalXno,
     audience: existing.audience ?? 0,
     projectionists: existing.projectionists ?? 1,
     clarity: existing.clarity || "100%",
     featured: existing.featured ?? (index === 0 || list.length === 0),
-    bg: existing.bg || "linear-gradient(135deg, #2a180d 0%, #121212 100%)"
+    bg: sanitizeCardBg(existing.bg)
   };
 
   if (index >= 0) {
@@ -288,7 +378,55 @@ export function handleSaveReelForm(e) {
   }
 
   writeCatalogArrayToEditor(list);
-  modal?.close();
+
+  // Fase post-creación: liquidar pago de replicación en XNO y notificar descarga directa a PTQVI
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = "⏳ PAGANDO Y NOTIFICANDO A PTQVI...";
+  }
+
+  try {
+    const adminNanoSeed = sessionStorage.getItem("nanflix_admin_nano_seed") || "";
+    const adminNanoAddress =
+      localStorage.getItem("nanflix_admin_nano_addr") || settings.theaterWallet || "";
+    const adminSecret = $("adminApiSecretInput")?.value?.trim() || "";
+    const feeInputEl = $("ptqviReplicationFeeInput");
+    const parsedFee = feeInputEl ? Number(feeInputEl.value) : NaN;
+    const replicationFeeXno =
+      Number.isFinite(parsedFee) && parsedFee >= 0
+        ? parsedFee
+        : DEFAULT_PTQVI_REPLICATION_FEE_XNO;
+
+    const dispatch = await payAndNotifyPtqviReplication({
+      reel: updatedReel,
+      adminNanoSeed,
+      adminNanoAddress,
+      replicationFeeXno,
+      adminSecret,
+      requireOnChainPayment: replicationFeeXno > 0
+    });
+
+    logAdmin(
+      `📡 PTQVI notificado (${dispatch.txHash ? `TX: ${dispatch.txHash.slice(0, 12)}...` : "AUTORIZADO"}). Descarga directa Admin → PTQVI en curso...`
+    );
+    monitorPtqviDirectReplication(
+      dispatch.infoHash || updatedReel.infoHash,
+      updatedReel.title,
+      settings.dedicatedSeederApi
+    );
+  } catch (ptqviErr) {
+    logAdmin(
+      `⚠ Bobina guardada en cartelera, pero PTQVI no pudo iniciar la descarga directa: ${ptqviErr.message}`
+    );
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "💾 GUARDAR BOBINA EN CATÁLOGO";
+    }
+    modal?.close();
+  }
+
+  return true;
 }
 
 export function handleReelCardAction(e) {

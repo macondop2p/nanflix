@@ -5,22 +5,34 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#0D0D0D" />
-    <title>NANFLIX ADMIN // CABINA DE CONTROL 35MM</title>
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https: wss:; img-src 'self' data: blob:; media-src 'self' blob: data:; worker-src 'self' blob:;"
+    />
 
-    <!-- Precarga de hoja de estilos y módulos críticos de arranque -->
+    <title>NANFLIX ADMIN // CABINA DE CONTROL 35MM</title>
+    <link rel="icon" type="image/png" href="../icons/icon-192.png" />
+
+    <!-- Precarga de hoja de estilos y módulos ES críticos -->
     <link rel="preload" href="styles.css" as="style" />
     <link rel="modulepreload" href="components/admin-ui-loader.js" />
     <link rel="modulepreload" href="app.js" />
     <link rel="stylesheet" href="styles.css" />
 
-    <!-- Librerías locales: OpenPGP, WebTorrent y fragmentación ISO BMFF -->
+    <!-- Librerías locales únicas (se ejecutan en orden antes de los módulos ES) -->
+    <script src="libs/nanocurrency.min.js" defer></script>
     <script src="libs/openpgp.min.js" defer></script>
     <script src="libs/webtorrent.min.js" defer></script>
     <script src="libs/mp4box.all.min.js" defer></script>
+
+    <!-- Ensambla el DOM modular (#mount-*) e importa app.js -->
+    <script type="module" src="components/admin-ui-loader.js"></script>
   </head>
 
   <body>
-    <!-- Cabecera maestra, pipeline atómico y navegación por pestañas -->
+    <!-- Cabecera maestra, barra de pipeline atómico y navegación por pestañas -->
     <div id="mount-admin-header"></div>
 
     <!-- Vistas modulares de la cabina -->
@@ -31,7 +43,7 @@
       <div id="mount-tab-telemetry"></div>
     </main>
 
-    <!-- Modales de creación/edición de bobinas y conversor fMP4 -->
+    <!-- Modal CRUD de bobinas 35mm y conversor ISO BMFF (fMP4) -->
     <div id="mount-admin-modals"></div>
 
     <noscript>
@@ -39,8 +51,5 @@
         [NANFLIX ADMIN] Habilita JavaScript para operar la cabina de control 35mm.
       </div>
     </noscript>
-
-    <!-- Ensambla los componentes HTML antes de importar app.js -->
-    <script type="module" src="components/admin-ui-loader.js"></script>
   </body>
 </html>
