@@ -782,3 +782,130 @@ dialog.admin-modal::backdrop {
     padding: 14px;
   }
 }
+/* ========================================================================
+   DIRECTORIO DE TRACKERS COMUNITARIOS (PESTAÑA 2)
+   ======================================================================== */
+.preferred-node-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.82rem;
+}
+
+.preferred-node-banner strong {
+  font-family: monospace;
+  color: #00e676;
+}
+
+.tracker-publish-card {
+  margin-bottom: 16px;
+  border-color: #00f0ff44;
+}
+
+.trackers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 14px;
+}
+
+.tracker-card {
+  background: #11161f;
+  border: 1px solid #263042;
+  border-radius: 6px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.2s ease;
+}
+
+.tracker-card--preferred {
+  border-color: #00e676;
+  box-shadow: 0 0 0 1px rgba(0, 230, 118, 0.25);
+}
+
+.tracker-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.tracker-title {
+  margin: 4px 0 0;
+  font-size: 0.98rem;
+  color: #eae6df;
+}
+
+.rep-badge {
+  font-family: monospace;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+.rep-high { background: rgba(0, 230, 118, 0.15); color: #00e676; border: 1px solid #00e67655; }
+.rep-mid  { background: rgba(255, 193, 7, 0.15); color: #ffc107; border: 1px solid #ffc10755; }
+.rep-low  { background: rgba(229, 9, 20, 0.15); color: #ff5252; border: 1px solid #ff525255; }
+
+.tracker-endpoint-box {
+  background: #0b0e14;
+  border: 1px solid #1f2736;
+  border-radius: 4px;
+  padding: 8px 10px;
+  font-size: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tracker-endpoint-box small {
+  color: #8b949e;
+  font-weight: 700;
+}
+
+.tracker-endpoint-box code {
+  color: #00f0ff;
+  word-break: break-all;
+}
+
+.tracker-specs-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.spec-cell {
+  background: #0d1117;
+  border: 1px solid #21262d;
+  border-radius: 4px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+}
+
+.spec-cell small {
+  font-size: 0.62rem;
+  color: #8b949e;
+}
+
+.spec-cell strong {
+  font-family: monospace;
+  font-size: 0.8rem;
+  color: #eae6df;
+  margin: 2px 0;
+}
+
+.spec-cell span {
+  font-size: 0.68rem;
+  color: #9da7b3;
+}
+
+.tracker-card-footer {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px dashed #263042;
+  display: flex;
+  justify-content: flex-end;
+}

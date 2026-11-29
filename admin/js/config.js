@@ -17,7 +17,7 @@ export const ADMIN_CONFIG = Object.freeze({
   // Nuevo enlace /exec de Google Apps Script
   sheetsApi: Object.freeze({
     endpoint:
-      "https://script.google.com/macros/s/AKfycbzZeAYB4wQLK4mdnd9wa3ZYVZGLPfVpUHMQgU6jftnsC-g1Pq0uyIomcF0aU833vrzzdw/exec",
+      "https://script.google.com/macros/s/AKfycbyN3T480wTutlBjFoLZybGRp0Mxe6fK7pfsiNMFkZQwnN-YW4UUhHwKSrM4jB6dwkPoog/exec",
     timeoutMs: 15000
   }),
 

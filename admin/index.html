@@ -7,52 +7,40 @@
     <meta name="theme-color" content="#0D0D0D" />
     <title>NANFLIX ADMIN // CABINA DE CONTROL 35MM</title>
 
-    <!-- Precarga de estilos y módulos críticos -->
+    <!-- Precarga de hoja de estilos y módulos críticos de arranque -->
     <link rel="preload" href="styles.css" as="style" />
     <link rel="modulepreload" href="components/admin-ui-loader.js" />
     <link rel="modulepreload" href="app.js" />
     <link rel="stylesheet" href="styles.css" />
 
-    <!-- Librerías locales criptográficas, P2P y fragmentación ISO BMFF -->
+    <!-- Librerías locales: OpenPGP, WebTorrent y fragmentación ISO BMFF -->
     <script src="libs/openpgp.min.js" defer></script>
     <script src="libs/webtorrent.min.js" defer></script>
     <script src="libs/mp4box.all.min.js" defer></script>
   </head>
 
   <body>
-    <!-- Barra superior maestra y barra de pipeline atómico -->
-    <div id="mount-admin-topbar"></div>
+    <!-- Cabecera maestra, pipeline atómico y navegación por pestañas -->
+    <div id="mount-admin-header"></div>
 
-    <!-- Navegación de pestañas -->
-    <nav class="admin-tabs" role="tablist" aria-label="Secciones de administración">
-      <button type="button" role="tab" class="tab-btn active" data-tab="catalog" aria-selected="true">
-        🎞️ 1. BOBINAS Y CATÁLOGO (<span id="reelsCountBadge">0</span>)
-      </button>
-      <button type="button" role="tab" class="tab-btn" data-tab="settings" aria-selected="false">
-        🔐 2. CONFIGURACIÓN (PGP · NANO · APPS SCRIPT)
-      </button>
-      <button type="button" role="tab" class="tab-btn" data-tab="telemetry" aria-selected="false">
-        📡 3. ESTADO P2P Y CONSOLA
-      </button>
-    </nav>
-
-    <!-- Contenedor principal de pestañas -->
+    <!-- Vistas modulares de la cabina -->
     <main class="admin-main" id="adminMainContent" tabindex="-1">
       <div id="mount-tab-catalog"></div>
+      <div id="mount-tab-trackers"></div>
       <div id="mount-tab-settings"></div>
       <div id="mount-tab-telemetry"></div>
     </main>
 
-    <!-- Modal CRUD de bobina + conversor fMP4 integrado -->
+    <!-- Modales de creación/edición de bobinas y conversor fMP4 -->
     <div id="mount-admin-modals"></div>
 
     <noscript>
-      <div style="padding: 2rem; font-family: monospace; color: #EAE6DF; background: #0D0D0D;">
+      <div class="noscript-banner">
         [NANFLIX ADMIN] Habilita JavaScript para operar la cabina de control 35mm.
       </div>
     </noscript>
 
-    <!-- Ensambla el DOM modular y luego importa app.js -->
+    <!-- Ensambla los componentes HTML antes de importar app.js -->
     <script type="module" src="components/admin-ui-loader.js"></script>
   </body>
 </html>

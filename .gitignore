@@ -142,3 +142,4 @@ dist
 *.asc
 *.key
 .env
+/codigo.gs
