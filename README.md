@@ -1,73 +1,192 @@
-# 🎬 NanFlix — Cliente WebTorrent + Micropagos Nano (XNO)
 
-> **Nota de arquitectura y alcance:** **NanFlix** es un **prototipo de "vitrina"** dentro del ecosistema **Macondo P2P**, concebido para **probar y validar la tecnología** de streaming multimedia P2P en el navegador, la verificación criptográfica de catálogos y los micropagos instantáneos sin comisiones sobre **Nano (XNO)**. La infraestructura de red, nodos dedicados y *trackers* persistentes corresponde a una capa/aplicación hermana del ecosistema (**PTQVI**), mientras que NanFlix actúa como interfaz de consumo y experimentación cliente-side.
+# 🎬 NanFlix — Cliente WebTorrent + Micropagos Nano (XNO) y CHK
 
-**NanFlix** es un cliente P2P de streaming multimedia cliente-side que integra micropagos instantáneos y sin comisiones sobre la red **Nano (XNO)**. Permite a los usuarios reproducir contenido directamente desde el navegador (vía WebTorrent/WebRTC) mientras remuneran dinámicamente a los creadores y seeder nodos por pieza de contenido entregada.
+> **Nota de arquitectura y alcance:** **NanFlix** es un **prototipo de "vitrina"** dentro del ecosistema **Macondo P2P**, concebido para **probar y validar la tecnología** de streaming multimedia P2P en el navegador, la verificación criptográfica de catálogos firmados con **OpenPGP** y los micropagos instantáneos sin comisiones sobre **Nano (XNO)** contabilizados en **CHK** (bloques de **16 KB**). La infraestructura persistente de red, nodos dedicados y *trackers* corresponde a la capa hermana **PTQVI**, mientras que este repositorio agrupa la aplicación espectador (`nanflix-pwa/`), la consola de operación (`nanflix-admin/`) y los módulos de soporte/pruebas.
 
 ---
 
 ## 🚀 Características Principales
 
-- **Prototipo de Vitrina dentro de Macondo P2P:** Diseñado para probar flujos reales de reproducción P2P, reparto de ingresos y gobernanza criptográfica sin depender de servidores centrales de video.
-- **Streaming P2P Multiplataforma:** Compatible con navegadores web de escritorio, clientes locales y como PWA en Android.
-- **Protocolo de Extensiones Wire (Handshake Nano):** Intercambio automático de direcciones `nano_` entre peers sobre el canal de datos WebRTC al iniciar la conexión.
-- **Gestión Dual de Billetera:**
-  - *Modo Extensión:* Integración con extensiones de navegador compatibles con Nano.
-  - *Modo Autocustodia:* Generación e importación local de semillas (64 hex) con firma criptográfica cliente-side (`ED25519`).
-- **Contabilidad de Piezas & Liquidación On-Chain:**
-  - Seguimiento en tiempo real de fragmentos servidos (bloques de 16 KB).
-  - Cálculo de ganancias para autores y distribuidores nodos.
-  - Firma e inserción de bloques `send` directo en la red principal de Nano.
-- **Herramienta para Creadores:** Generador de enlaces magnéticos (*Magnet Links*) con metadatos personalizados para asociar billeteras de autoría (`creator_wallet`).
-- **Soporte PWA & Offline:** Service Worker configurado para cacheo y rendimiento optimizado.
+* **Arquitectura modular y *local-first*:** sin *frameworks* pesados; construida con JavaScript modular estándar (ES Modules), Web Components y persistencia local/sincronización con Google Sheets.
+* **Contabilidad estricta por bloques de 16 KB (CHK):** medición por piezas (`16384` bytes), cálculo basado en el tamaño real del archivo/torrent, reconciliación de *escrow* y liquidación automática con reembolso del excedente no consumido.
+* **Reparto económico configurable:** soporte para esquemas de distribución (como `50/40/10` en contenido licenciado o `0/90/10` en obra libre comunitaria, entre creador, nodos sembradores y teatro/plataforma).
+* **Protocolo Wire BEP-10 (`nano-handshake.js`):** intercambio de direcciones `nano_` entre *peers* WebRTC y registro de piezas transferidas para ponderar pagos.
+* **Gestión dual de billetera y firma local:** derivación y firma `ED25519` cliente-side con `nanocurrency.min.js` en modo autocustodia/avanzado y soporte para modo sencillo/sesión, manteniendo las semillas en el cliente.
+* **Consola administrativa (`nanflix-admin/`):** gestión de bobinas y catálogo, conversión/procesamiento fMP4 (`mp4box.all.min.js`), firma y publicación PGP (`openpgp.min.js`), control de *trackers*, telemetría y reportes.
+* **Soporte PWA y caché *offline*:** `manifest.json` y `sw.js` para instalación y operación en caché local.
 
 ---
 
 ## 🛠️ Tecnología y Librerías Utilizadas
 
-- **WebTorrent.js:** Motor P2P sobre WebRTC/WebSockets.
-- **Nanocurrency-web:** Firma local de transacciones y derivación de llaves públicas/privadas Nano.
-- **Tailwind CSS:** Interfaz limpia y responsive adaptada para vista de escritorio y móvil.
-- **Nano.to / RPC API:** Puntos de enlace RPC para la consulta de cuentas, Proof of Work (PoW) y publicación de bloques en la blockchain de Nano.
+* **WebTorrent (`webtorrent.min.js`):** motor P2P sobre WebRTC y WebSockets.
+* **OpenPGP (`openpgp.min.js`):** verificación de firmas y cifrado de catálogos (`catalog.json.pgp`).
+* **MP4Box (`mp4box.all.min.js`):** procesamiento y fragmentación de video fMP4 en la consola administrativa.
+* **Nanocurrency (`nanocurrency.min.js`):** derivación de claves/semillas y firma local `ED25519` para bloques `send`/`receive`.
+* **RPC Nano y *Trackers*:** consulta de saldos, PoW, publicación de bloques vía RPC y señalización WebTorrent/WebSocket.
 
 ---
 
-## 📁 Estructura del Proyecto
+## 📁 Estructura Actual del Proyecto
 
 ```text
-.
+C:\xampp\htdocs\nanflix-client-webtorrent-nano
 │   .gitattributes
 │   .gitignore
-│   app.js                  # Orquestador general de la UI y eventos globales
+│   app.js
+│   browser@4.js
 │   icon-192.png
 │   icon-512.png
-│   index.html              # Interfaz principal de la aplicación
+│   index.html
+│   jsconfig.json
 │   LICENSE
-│   manifest.json           # Configuración PWA
-│   nano.js                 # Lógica criptográfica y gestión de billeteras
-│   nanocurrency.min.js     # Librería para operaciones criptográficas Nano
-│   opciones-der.js         # Controladores para menú contextual y modal flotante
-│   README.md               # Documentación del proyecto
-│   sw.js                   # Service Worker PWA
-│   ui-buttons.js           # Manejadores de eventos e interacción de botones
+│   manifest.json
+│   nanocurrency.min.js
+│   opciones-der.js
+│   README.md
+│   sw.js
+│   tasks.json
+│   ui-buttons.js
 │
 ├───components
-│       details-panel.js    # Panel inferior de detalles, reproductor y liquidaciones
-│       header-bar.js       # Barra superior de navegación y estado de billetera
-│       modals-container.js # Contenedor de modales (creación, conexión magnet, etc.)
-│       peerwallets.js      # Pestaña/componente de peers conectados y piezas compartidas
-│       sidebar-filters.js    # Menú lateral para filtrado de torrents
-│       torrents-table.js   # Tabla con columnas independientes de gastos/ganancias
+│       details-panel.js
+│       header-bar.js
+│       modals-container.js
+│       peerwallets.js
+│       sidebar-filters.js
+│       torrents-table.js
 │
-├───utilizados
-│       creador.html        # Plantilla/prototipo preliminar de vista creador
-│       espectador.html     # Plantilla/prototipo preliminar de vista espectador
-│       imagen.webp
-│       imagen2.webp
-│       webtorrent.js       # Script bundle base WebTorrent
+├───nanflix-admin
+│   │   app.js
+│   │   estructura.txt
+│   │   index.html
+│   │   jsconfig.json
+│   │   styles.css
+│   │
+│   ├───clave-pgp
+│   │       macondo-claves_0x4CABCFB8_public.asc
+│   │       macondo-claves_0x4CABCFB8_SECRET.asc
+│   │
+│   ├───components
+│   │       admin-nav.js
+│   │       view-catalogo-mgr.js
+│   │       view-reports.js
+│   │       view-transfers.js
+│   │
+│   ├───herramientas
+│   │       fmp4-converter.html
+│   │
+│   ├───js
+│   │       config.js
+│   │       node-rpc.js
+│   │       publisher.js
+│   │       reports-export.js
+│   │       utils.js
+│   │
+│   └───libs
+│           nanocurrency.min.js
+│           openpgp.min.js
+│           webtorrent.min.js
 │
-└───webtorrent
-        console-logs.js     # Herramientas de depuración y logs de consola (NanFlixDebug)
-        nano-handshake.js   # Extensión de protocolo Wire BEP 10 para Nano
-        opciones-der.js     # Acciones contextuales sobre torrents (copiar, eliminar, reproducir)
-        torrent-control.js  # Gestión del motor WebTorrent (conectar, sembrar, pausar, eliminar)
+├───nanflix-pwa
+│   │   app.js
+│   │   estructura.txt
+│   │   index.html
+│   │   jsconfig.json
+│   │   manifest.json
+│   │   styles.css
+│   │   sw.js
+│   │   test-distributor.js
+│   │   test-e2e-flow.js
+│   │   test-gamification.js
+│   │   test-sheets-simple-mode.js
+│   │
+│   ├───components
+│   │       bottombar.js
+│   │       modals.js
+│   │       sidebar.js
+│   │       topbar.js
+│   │       ui-loader.js
+│   │       view-cabina.js
+│   │       view-catalog.js
+│   │       view-gamificacion.js
+│   │       view-perfil.js
+│   │       view-teatro.js
+│   │
+│   ├───js
+│   │       catalog.js
+│   │       console.js
+│   │       constants.js
+│   │       gamification.js
+│   │       nano.js
+│   │       navigation.js
+│   │       profile.js
+│   │       screening.js
+│   │       sheets-api.js
+│   │       smpte-clock.js
+│   │       state.js
+│   │       taquilla.js
+│   │       utils.js
+│   │
+│   └───screening
+│           accounting.js
+│           projector-ui.js
+│           settlement.js
+│           stream-player.js
+│
+│   ├───libs
+│   │       nanocurrency.min.js
+│   │       openpgp.min.js
+│   │       webtorrent.min.js
+│
+│   ├───nousar
+│   │       app(copy 1).js
+│   │       index(copy 1).html
+│   │
+│   ├───style
+│   │       01-tokens-reset.css
+│   │       02-tickets-buttons.css
+│   │       03-shell-navigation.css
+│   │       04-catalog-cards.css
+│   │       05-gamification.css
+│   │       06-profile-security.css
+│   │       07-modals-projector.css
+│   │       08-responsive.css
+│   │
+│   ├───style-op
+│   │       style-80.css
+│   │
+│   └───webtorrent
+│           booth-telemetry.js
+│           console-logs.js
+│           magnet-text-fetcher.js
+│           nano-handshake.js
+│           progressive-stream.js
+│           torrent-control.js
+│           wire-accounting.js
+│           wt-client.js
+│
+├───nano
+│       recep-envios.js
+│       wallet.js
+│
+├───nano-extension
+│       wire-handshake.js
+│       wire-payment.js
+│
+└───tracker
+        package-lock.json
+        package.json
+        tracker.js
+
+```
+
+---
+
+## ⚙️ Módulos Clave y Flujo de Reproducción / Liquidación
+
+* **Contabilidad y *escrow* (`nanflix-pwa/js/screening/accounting.js`):** calcula la pre-autorización y tarifas por bloques de 16 KB a partir de los metadatos del archivo/catálogo y del tamaño del *torrent*, con redondeo y conversión exactos en `BigInt` (`raw` / `deci-CHK`).
+* **Liquidación ponderada (`nanflix-pwa/js/screening/settlement.js`):** agrega las contribuciones de piezas por *peer* desde el registro de *peers* y construye los destinatarios (`CREATOR`, `NODE_SEEDER`, `THEATER`) para ejecutar el pago y reembolsar el *escrow* sobrante.
+* **Reproductor y UI de sala (`nanflix-pwa/js/screening/stream-player.js`, `projector-ui.js`, `screening.js`):** gestiona el enlace WebTorrent, la reproducción `<video>` / *canvas*, la sincronización de telemetría y el disparo de liquidación al completar la descarga.
+* **Motor WebTorrent (`nanflix-pwa/webtorrent/`):** centraliza la instancia singleton (`wt-client.js`), la contabilidad de piezas y *handshake* BEP-10 (`wire-accounting.js`, `nano-handshake.js`), la descarga de manifiestos (`magnet-text-fetcher.js`), el *streaming* progresivo (`progressive-stream.js`), la cabina (`booth-telemetry.js`) y la fachada (`torrent-control.js`).
+* **Consola administrativa (`nanflix-admin/`):** organiza la configuración (`js/config.js`), publicación y firma PGP (`js/publisher.js`), RPC (`js/node-rpc.js`), reportes (`js/reports-export.js`) y vistas en `components/`.
