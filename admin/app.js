@@ -44,6 +44,7 @@ import {
 import {
   unlockAdminNanoWalletInSession,
   lockAdminNanoWalletSession,
+  isAdminWalletUnlocked,
   getAdminWalletBalance
 } from "./js/admin-wallet.js";
 
@@ -90,7 +91,7 @@ function getFmp4Elements() {
     fileInput: $("reelVideoFileInput"),
     fileNameLabel: $("reelSelectedFileName"),
     convertBtn: $("convertReelToFmp4Btn"),
-    saveReelBtn: $("saveReelBtn"),
+    saveReelBtn: $("saveReelSubmitBtn") || $("saveReelBtn"),
     statusBadge: $("reelFmp4StatusBadge"),
     progressWrap: $("reelFmp4ProgressWrap"),
     progressBar: $("reelFmp4ProgressBar"),
@@ -206,6 +207,17 @@ function bindCatalogAndModalEvents() {
   modal?.addEventListener("close", () => {
     if (fmp4State.lastProcessedReelMetrics) {
       resetReelFmp4ConverterUI({ discardUncommittedSeed: true });
+    }
+  });
+
+  $("copyOutReelMagnetBtn")?.addEventListener("click", async () => {
+    const magnet = $("outReelMagnet")?.textContent?.trim() || "";
+    if (!magnet || !magnet.startsWith("magnet:?")) return;
+    try {
+      await navigator.clipboard.writeText(magnet);
+      logCabinet("CLIPBOARD", "Magnet URI fMP4 copiado al portapapeles.");
+    } catch (err) {
+      logCabinet("CLIPBOARD", `No se pudo copiar el magnetURI: ${err.message}`, { level: "warn" });
     }
   });
 
@@ -391,7 +403,10 @@ async function handleConvertVideoToFmp4(convertBtn) {
     if (ui.magnetInput) ui.magnetInput.value = result.magnetURI;
     if (ui.chunksInput) ui.chunksInput.value = result.totalChunks16KB;
     if (ui.ratePerMinInput) ui.ratePerMinInput.value = result.visibleRatePerMinXno.toFixed(6);
-    if (ui.modal) ui.modal.dataset.cachedTotalBytes = String(result.totalBytes);
+    if (ui.modal) {
+      ui.modal.dataset.cachedTotalBytes = String(result.totalBytes);
+      ui.modal.dataset.cachedInfoHash = String(result.infoHash || "");
+    }
 
     if (ui.titleInput && !ui.titleInput.value.trim()) {
       ui.titleInput.value = fileToProcess.name
@@ -450,11 +465,21 @@ function bindReelFmp4ConverterEvents() {
 
 async function refreshAdminNanoBalanceUI() {
   const balanceBadge = $("adminNanoBalanceDisplay");
-  const sessionStatusBadge = $("adminNanoSessionStatus");
-  const hasActiveSeed = Boolean(sessionStorage.getItem("nanflix_admin_nano_seed"));
+  const walletPill = $("adminActiveWalletPill");
+  const unlocked = isAdminWalletUnlocked();
+  const savedAddr = localStorage.getItem("nanflix_admin_nano_addr") || $("theaterWalletInput")?.value.trim() || "";
 
-  if (sessionStatusBadge) {
-    sessionStatusBadge.textContent = hasActiveSeed ? "WALLET: DESBLOQUEADA" : "WALLET: BLOQUEADA";
+  if (walletPill) {
+    if (unlocked && savedAddr) {
+      walletPill.textContent = `Wallet: ${savedAddr.slice(0, 11)}...${savedAddr.slice(-6)} 🔓`;
+      walletPill.classList.add("pill-ok");
+    } else if (savedAddr) {
+      walletPill.textContent = `Wallet: ${savedAddr.slice(0, 11)}...${savedAddr.slice(-6)} 🔒`;
+      walletPill.classList.remove("pill-ok");
+    } else {
+      walletPill.textContent = "Wallet: Sin desbloquear";
+      walletPill.classList.remove("pill-ok");
+    }
   }
 
   try {
@@ -465,7 +490,7 @@ async function refreshAdminNanoBalanceUI() {
     }
     const pendingTag = res.pendingXno > 0 ? ` (+${res.pendingXno} pendiente)` : "";
     if (balanceBadge) {
-      balanceBadge.textContent = `${res.balanceXno} XNO${pendingTag}`;
+      balanceBadge.textContent = `Balance: ${res.balanceXno} XNO${pendingTag}`;
     }
   } catch (err) {
     emitConsole("warn", "WALLET", `No se pudo actualizar balance Nano en UI: ${err.message}`);
@@ -493,11 +518,14 @@ function bindSettingsEvents() {
     persistSessionSecretsIfEnabled();
   });
 
-  // Preset RPC Nano (Local 7076 / nano.to / personalizado)
+  // Preset RPC Nano (nano.to / Puente PTQVI / personalizado)
   $("nanoRpcPresetSelect")?.addEventListener("change", e => {
     const selectedUrl = String(e.target.value || "").trim();
-    if (selectedUrl && selectedUrl !== "custom" && $("nanoRpcUrlInput")) {
-      $("nanoRpcUrlInput").value = selectedUrl;
+    const urlInput = $("nanoRpcUrlInput");
+    if (selectedUrl === "custom") {
+      urlInput?.focus();
+    } else if (selectedUrl && urlInput) {
+      urlInput.value = selectedUrl;
     }
     emitConsole("info", "NANO-RPC", `Preset RPC seleccionado → ${selectedUrl}`);
   });

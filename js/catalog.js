@@ -1,15 +1,22 @@
 /* ========================================================================
    NANFLIX // 35MM — CARTELERA P2P, VERIFICACIÓN PGP Y RENDERIZADO DE SALA
-   ubicacion: nanflix-pwa/js/catalog.js(NO BORRAR)
+   ubicacion: nanflix/js/catalog.js (NO BORRAR)
    ======================================================================== */
 
 import {
   ADMIN_PGP_CONFIG,
   CATALOG,
+  CHK_CONFIG,
   ENV_CONFIG
 } from "./constants.js";
 import { state } from "./state.js";
-import { $, formatXno, isValidNanoAddress } from "./utils.js";
+import {
+  $,
+  formatXno,
+  formatChk,
+  xnoToChk,
+  isValidNanoAddress
+} from "./utils.js";
 import {
   fetchTextFromMagnet,
   removeTorrentByMagnet
@@ -18,9 +25,10 @@ import { NanFlixP2PLog } from "../webtorrent/console-logs.js";
 
 const SAFE_BG_REGEX = /^(linear-gradient\([#a-zA-Z0-9(),.\s%-]+\)|#[0-9a-fA-F]{3,8})$/;
 const CATALOG_FETCH_TIMEOUT_MS = 20000;
+const WIRE_CHUNK_BYTES_DEFAULT = 16384;
 
 /* ------------------------------------------------------------------------
-   1. SANITIZACIÓN Y VALIDACIÓN DE METADATOS P2P
+   1. SANITIZACIÓN Y VALIDACIÓN DE METADATOS P2P (CONSERVANDO MÉTRICAS CHK/XNO)
    ------------------------------------------------------------------------ */
 
 function escapeHtml(value) {
@@ -42,6 +50,21 @@ function sanitizeBackground(bg) {
 function extractInfoHash(magnetURI) {
   const match = String(magnetURI).match(/xt=urn:btih:([a-zA-Z0-9]+)/i);
   return match ? match[1].toLowerCase() : "";
+}
+
+function parseDurationMinutes(durationStr, explicitMinutes) {
+  const explicit = Number(explicitMinutes);
+  if (Number.isFinite(explicit) && explicit > 0) return explicit;
+
+  const str = String(durationStr || "").trim().toUpperCase();
+  const minMatch = str.match(/(\d+(?:\.\d+)?)\s*MIN/);
+  if (minMatch) return Math.max(1, Number(minMatch[1]));
+
+  const capsMatch = str.match(/(\d+)\s*CAP/);
+  if (capsMatch) return Math.max(1, Number(capsMatch[1]) * 45);
+
+  const numeric = Number(str);
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : 1;
 }
 
 function normalizeAndValidateFilm(raw, index) {
@@ -69,6 +92,62 @@ function normalizeAndValidateFilm(raw, index) {
 
   const rawType = String(raw.type || "peliculas").toLowerCase();
   const type = rawType === "series" ? "series" : "peliculas";
+  const duration = String(raw.duration || "35MM");
+  const durationMinutes = parseDurationMinutes(duration, raw.durationMinutes);
+
+  // Preservar métricas exactas de chunks (16 KB), CHK y XNO firmadas por nanflix-admin
+  const wireChunkBytes = Math.max(1024, Number(raw.wireChunkBytes) || WIRE_CHUNK_BYTES_DEFAULT);
+  const totalBytes = Math.max(0, Number(raw.totalBytes) || 0);
+  const derivedChunks = totalBytes > 0 ? Math.ceil(totalBytes / wireChunkBytes) : 0;
+  const totalChunks16KB = Math.max(0, Number(raw.totalChunks16KB) || derivedChunks);
+
+  const pricePerChunkXno =
+    Number(raw.pricePerChunkXno) > 0
+      ? Number(raw.pricePerChunkXno)
+      : CHK_CONFIG.xnoPerChk;
+
+  const chkPerChunk = Math.max(
+    1,
+    Number(raw.chkPerChunk) || Math.round(pricePerChunkXno / CHK_CONFIG.xnoPerChk)
+  );
+
+  const exactTotalXno =
+    Number(raw.exactTotalXno) > 0
+      ? Number(raw.exactTotalXno)
+      : totalChunks16KB > 0
+        ? Number((totalChunks16KB * pricePerChunkXno).toFixed(10))
+        : 0;
+
+  const visibleTotalXno =
+    Number(raw.visibleTotalXno) > 0
+      ? Number(raw.visibleTotalXno)
+      : Number(exactTotalXno.toFixed(6));
+
+  const exactRatePerMinXno =
+    Number(raw.exactRatePerMinXno) > 0
+      ? Number(raw.exactRatePerMinXno)
+      : exactTotalXno > 0
+        ? Number((exactTotalXno / durationMinutes).toFixed(10))
+        : ratePerMin;
+
+  const totalChk =
+    Number(raw.totalChk) > 0
+      ? Math.round(Number(raw.totalChk))
+      : totalChunks16KB > 0
+        ? totalChunks16KB * chkPerChunk
+        : xnoToChk(exactTotalXno);
+
+  const chkPerMin =
+    Number(raw.chkPerMin) > 0
+      ? Math.round(Number(raw.chkPerMin))
+      : totalChk > 0
+        ? Math.max(1, Math.round(totalChk / durationMinutes))
+        : xnoToChk(ratePerMin);
+
+  const licenseMode =
+    String(raw.licenseMode || "").toUpperCase() === "COMMUNITY_FREE"
+      ? "COMMUNITY_FREE"
+      : "LICENSED";
 
   return {
     id: raw.id ?? index,
@@ -78,15 +157,27 @@ function normalizeAndValidateFilm(raw, index) {
     title,
     synopsis: String(
       raw.synopsis ||
-      "Proyección directa entre espectadores sin intermediarios. Cada minuto corta un talón verificable hacia el autor y la cabina."
+      "Proyección directa entre espectadores sin intermediarios. Cada bloque de 16 KB corta un talón verificable hacia el autor y la cabina."
     ),
     year: String(raw.year || "2026"),
-    duration: String(raw.duration || "35MM"),
+    duration,
+    durationMinutes,
     format: String(raw.format || "35MM MONO"),
+    licenseMode,
+    wireChunkBytes,
+    totalBytes,
+    totalChunks16KB,
+    pricePerChunkXno,
+    chkPerChunk,
+    totalChk,
+    chkPerMin,
     ratePerMin,
+    visibleTotalXno,
+    exactRatePerMinXno,
+    exactTotalXno,
     creatorWallet,
     magnetURI,
-    infoHash: String(raw.infoHash || extractInfoHash(magnetURI)),
+    infoHash: String(raw.infoHash || extractInfoHash(magnetURI)).toLowerCase(),
     audience: Math.max(0, Number(raw.audience) || 0),
     projectionists: Math.max(0, Number(raw.projectionists) || 0),
     clarity: String(raw.clarity || "100%"),
@@ -99,10 +190,6 @@ function normalizeAndValidateFilm(raw, index) {
    2. VERIFICACIÓN CRIPTOGRÁFICA PGP (macondo-claves) Y CACHÉ OFFLINE
    ------------------------------------------------------------------------ */
 
-/**
- * Extrae y verifica criptográficamente el texto del manifiesto firmado
- * (soporta tanto Cleartext Signed Message como PGP Message firmado).
- */
 async function verifyArmoredManifest(armoredText, openpgp, adminPublicKey) {
   const trimmed = String(armoredText || "").trim();
 
@@ -156,10 +243,6 @@ function assertAdminSignerKeyId(signatureObj) {
   }
 }
 
-/**
- * Verifica un manifiesto firmado por la llave maestra del administrador
- * usando OpenPGP.js antes de incorporarlo al estado y a la cartelera.
- */
 export async function verifyAndIngestSignedCatalog(armoredSignedCatalog, sourceMagnetUri = "") {
   const openpgp = window.openpgp;
   if (!openpgp) {
@@ -205,10 +288,6 @@ export async function verifyAndIngestSignedCatalog(armoredSignedCatalog, sourceM
   return validatedCatalog;
 }
 
-/**
- * Descarga el manifiesto catalog.json.pgp vía WebTorrent (usando webtorrent/torrent-control.js)
- * a partir del puntero obtenido desde Google Sheets y lo verifica con PGP.
- */
 export async function syncCatalogFromMagnetPointer(
   catalogMagnetUri,
   { forceRefresh = false, timeoutMs = CATALOG_FETCH_TIMEOUT_MS } = {}
@@ -217,7 +296,6 @@ export async function syncCatalogFromMagnetPointer(
     throw new Error("[NANFLIX CATALOG] Puntero magnet del catálogo inválido o vacío.");
   }
 
-  // Si ya tenemos este exacto magnetURI verificado y sembrando en memoria, evitar re-descarga
   if (
     !forceRefresh &&
     state.catalogVerified &&
@@ -239,14 +317,12 @@ export async function syncCatalogFromMagnetPointer(
 
     const verifiedList = await verifyAndIngestSignedCatalog(armoredText, catalogMagnetUri);
 
-    // Retirar del swarm el manifiesto anterior si cambió de versión
     if (previousMagnet && previousMagnet !== catalogMagnetUri) {
       removeTorrentByMagnet(previousMagnet);
     }
 
     return verifiedList;
   } catch (err) {
-    // Si falló la verificación PGP de un magnet nuevo, expulsarlo inmediatamente del cliente
     removeTorrentByMagnet(catalogMagnetUri);
     NanFlixP2PLog.error("Error sincronizando o verificando catálogo P2P:", err.message || err);
     throw err;
@@ -313,8 +389,18 @@ export function getFilmById(filmId) {
 }
 
 /* ------------------------------------------------------------------------
-   4. RENDERIZADO DE CARTELERA Y BANNER ESTELAR
+   4. RENDERIZADO DE CARTELERA Y BANNER ESTELAR (UNIFICADO EN CHK + XNO)
    ------------------------------------------------------------------------ */
+
+function formatTicketBadgeText(item) {
+  if (item.totalChk > 0) {
+    return `${formatChk(item.totalChk, { compact: true })}`;
+  }
+  if (item.chkPerMin > 0) {
+    return `${formatChk(item.chkPerMin, { compact: true })}/M`;
+  }
+  return `${formatXno(item.ratePerMin)} / M`;
+}
 
 function syncHeroBanner(items) {
   const hero = $("heroBanner");
@@ -336,7 +422,11 @@ function syncHeroBanner(items) {
   if (playBtn) playBtn.setAttribute("data-screen-id", String(featured.id));
   if (rateBtn) {
     const spans = rateBtn.querySelectorAll(".xno-ticket__body span");
-    if (spans[1]) spans[1].textContent = `${formatXno(featured.ratePerMin)} / MIN`;
+    if (spans[1]) {
+      spans[1].textContent = featured.totalChk > 0
+        ? `${formatChk(featured.totalChk, { compact: true })} (${formatXno(featured.exactTotalXno, 8)})`
+        : `${formatChk(featured.chkPerMin, { compact: true })} / MIN`;
+    }
   }
 }
 
@@ -409,10 +499,10 @@ export function renderCatalog() {
           <div>FORMATO: <strong>${escapeHtml(item.format)}</strong></div>
         </div>
         <div class="filmstrip-footer">
-          <button type="button" class="xno-ticket" data-open-taquilla="true" title="Tarifa por minuto hacia ${escapeHtml(item.creatorWallet)}">
+          <button type="button" class="xno-ticket" data-open-taquilla="true" title="Bobina: ${item.totalChunks16KB} chunks de 16 KB (${formatChk(item.totalChk)} = ${formatXno(item.exactTotalXno, 8)}) hacia ${escapeHtml(item.creatorWallet)}">
             <span class="xno-ticket__body">
-              <span class="ticket-kicker">ENTRADA</span>
-              <strong>${item.ratePerMin.toFixed(3)} Ӿ/M</strong>
+              <span class="ticket-kicker">${item.totalChk > 0 ? "BOBINA" : "ENTRADA"}</span>
+              <strong>${escapeHtml(formatTicketBadgeText(item))}</strong>
             </span>
           </button>
           <button type="button" class="stamp-btn stamp-btn--primary tv-focusable" data-screen-id="${escapeHtml(item.id)}">

@@ -3,7 +3,7 @@
    ubicacion: sw.js (raíz de nanflix)
    ======================================================================== */
 
-const CACHE_VERSION = "nanflix-35mm-v1.2.0";
+const CACHE_VERSION = "nanflix-35mm-v1.2.2";
 const STATIC_CACHE = `static-${CACHE_VERSION}`;
 const VENDOR_CACHE = `vendor-${CACHE_VERSION}`;
 
@@ -60,6 +60,7 @@ const APP_ASSETS = [
   "./js/constants.js",
   "./js/state.js",
   "./js/utils.js",
+  "./js/nano.js",
   "./js/sheets-api.js",
   "./js/smpte-clock.js",
   "./js/navigation.js",

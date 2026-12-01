@@ -1,0 +1,512 @@
+/* ========================================================================
+   NANFLIX // 35MM — BILLETERA SOBERANA NANO (XNO / CHK) Y FIRMA ED25519 LOCAL
+   ubicacion: nanflix-pwa/js/nano.js
+   ======================================================================== */
+
+import { NANO_CONFIG, CHK_CONFIG } from "./constants.js";
+import { isValidNanoAddress } from "./utils.js";
+import { callNanoRpc } from "./taquilla.js";
+
+const ZERO_FRONTIER = "0000000000000000000000000000000000000000000000000000000000000000";
+const MIN_RECEIVABLE_RAW = NANO_CONFIG.minReceivableRaw || "10000000000000000000"; // 10^19 raw (0.1 CHK = 1e-11 XNO)
+const HEX_64_REGEX = /^[0-9a-fA-F]{64}$/;
+const HEX_128_REGEX = /^[0-9a-fA-F]{128}$/;
+
+// Umbrales PoW Nano v21+ (send/change vs receive/open)
+const WORK_THRESHOLD_SEND = "fffffff800000000";
+const WORK_THRESHOLD_RECEIVE = "fffffe0000000000";
+
+// Cola serializada para evitar condiciones de carrera (forks) entre send y receive
+let walletTxQueue = Promise.resolve();
+
+/* ------------------------------------------------------------------------
+   1. DETECCIÓN DE LIBRERÍA CRIPTOGRÁFICA Y CONVERSIÓN EXACTA RAW (BigInt)
+   ------------------------------------------------------------------------ */
+
+function getNanoLib() {
+  if (typeof window !== "undefined") {
+    if (window.NanocurrencyWeb) return window.NanocurrencyWeb;
+    if (window.nanocurrency) return window.nanocurrency;
+    if (window.NanoCurrency) return window.NanoCurrency;
+  }
+  return null;
+}
+
+/**
+ * Convierte XNO (number o string) a BigInt RAW exacto (1 XNO = 10^30 raw | 1 CHK = 10^20 raw)
+ * sin errores de coma flotante ni notación científica.
+ */
+export function xnoToRawBigInt(amountXno) {
+  if (amountXno === null || amountXno === undefined) return 0n;
+  let str = String(amountXno).trim();
+  if (!str) return 0n;
+
+  if (/e/i.test(str)) {
+    const num = Number(str);
+    if (!Number.isFinite(num) || num <= 0) return 0n;
+    str = num.toFixed(30);
+  }
+
+  if (!/^\d+(?:\.\d+)?$/.test(str)) return 0n;
+  const [whole, frac = ""] = str.split(".");
+  return BigInt(whole + frac.padEnd(30, "0").slice(0, 30));
+}
+
+/**
+ * Convierte CHK (entero o decimal hasta 0.1 CHK) a BigInt RAW exacto (1 CHK = 10^20 raw).
+ */
+export function chkToRawBigInt(amountChk) {
+  const num = Number(amountChk);
+  if (!Number.isFinite(num) || num <= 0) return 0n;
+  const deciChk = BigInt(Math.round(num * 10));
+  const rawPerDeciChk = (CHK_CONFIG?.rawPerChk || 10n ** 20n) / 10n; // 10^19 raw
+  return deciChk * rawPerDeciChk;
+}
+
+export function rawToXnoExact(rawStr, decimals = 12) {
+  try {
+    const raw = BigInt(String(rawStr || "0"));
+    if (raw <= 0n) return 0;
+    const padded = raw.toString().padStart(31, "0");
+    const intPart = padded.slice(0, -30);
+    const fracPart = padded.slice(-30);
+    return Number(Number(`${intPart}.${fracPart}`).toFixed(decimals));
+  } catch (_) {
+    return 0;
+  }
+}
+
+/* ------------------------------------------------------------------------
+   2. GENERACIÓN Y DERIVACIÓN DE BÓVEDA SOBERANA (ED25519 / BLAKE2B)
+   ------------------------------------------------------------------------ */
+
+export function generateSovereignWallet() {
+  const lib = getNanoLib();
+  if (!lib) {
+    throw new Error("Librería nanocurrency.min.js no cargada en nanflix-pwa.");
+  }
+
+  if (lib.wallet && typeof lib.wallet.generate === "function") {
+    const created = lib.wallet.generate();
+    const acc = created.accounts[0];
+    return {
+      mnemonic: created.mnemonic,
+      seed: created.seed.toUpperCase(),
+      privateKey: acc.privateKey,
+      publicKey: acc.publicKey,
+      address: acc.address.replace(/^xrb_/, "nano_").toLowerCase()
+    };
+  }
+
+  if (typeof lib.generateSeed === "function") {
+    const seed = lib.generateSeed().toUpperCase();
+    const secretKey = lib.deriveSecretKey(seed, 0);
+    const publicKey = lib.derivePublicKey(secretKey);
+    const address = lib.deriveAddress(publicKey, { useNanoPrefix: true }).toLowerCase();
+    return {
+      mnemonic: "",
+      seed,
+      privateKey: secretKey,
+      publicKey,
+      address
+    };
+  }
+
+  throw new Error("La librería Nano cargada no soporta generación de semillas.");
+}
+
+export function deriveAccountFromSecret(seedOrMnemonic, accountIndex = 0) {
+  const lib = getNanoLib();
+  if (!lib) {
+    throw new Error("Librería nanocurrency.min.js no cargada en nanflix-pwa.");
+  }
+
+  const input = String(seedOrMnemonic || "").trim();
+  if (!input) {
+    throw new Error("Semilla o frase mnemónica vacía.");
+  }
+
+  if (lib.wallet) {
+    if (input.includes(" ") && typeof lib.wallet.fromMnemonic === "function") {
+      const restored = lib.wallet.fromMnemonic(input.toLowerCase());
+      const acc =
+        accountIndex === 0
+          ? restored.accounts[0]
+          : lib.wallet.accounts(restored.seed, accountIndex, accountIndex)[0];
+      return {
+        seed: restored.seed.toUpperCase(),
+        privateKey: acc.privateKey,
+        publicKey: acc.publicKey,
+        address: acc.address.replace(/^xrb_/, "nano_").toLowerCase()
+      };
+    }
+
+    if (HEX_128_REGEX.test(input) && typeof lib.wallet.accounts === "function") {
+      const seed128 = input.toUpperCase();
+      const [acc] = lib.wallet.accounts(seed128, accountIndex, accountIndex);
+      return {
+        seed: seed128,
+        privateKey: acc.privateKey,
+        publicKey: acc.publicKey,
+        address: acc.address.replace(/^xrb_/, "nano_").toLowerCase()
+      };
+    }
+
+    if (HEX_64_REGEX.test(input) && typeof lib.wallet.fromLegacySeed === "function") {
+      const seed64 = input.toUpperCase();
+      const restored = lib.wallet.fromLegacySeed(seed64, accountIndex, accountIndex);
+      const acc = restored.accounts[0];
+      return {
+        seed: seed64,
+        privateKey: acc.privateKey,
+        publicKey: acc.publicKey,
+        address: acc.address.replace(/^xrb_/, "nano_").toLowerCase()
+      };
+    }
+  }
+
+  if (HEX_64_REGEX.test(input) && typeof lib.deriveSecretKey === "function") {
+    const seed64 = input.toUpperCase();
+    const secretKey = lib.deriveSecretKey(seed64, accountIndex);
+    const publicKey = lib.derivePublicKey(secretKey);
+    const address = lib.deriveAddress(publicKey, { useNanoPrefix: true }).toLowerCase();
+    return {
+      seed: seed64,
+      privateKey: secretKey,
+      publicKey,
+      address
+    };
+  }
+
+  throw new Error("Formato de semilla inválido (se requiere 64 hex, 128 hex o 24 palabras).");
+}
+
+/* ------------------------------------------------------------------------
+   3. GENERACIÓN DE PoW (RPC CON FALLBACK LOCAL) Y FIRMA DE BLOQUES STATE
+   ------------------------------------------------------------------------ */
+
+async function resolveBlockWork(lib, targetHash, subtype = "send") {
+  const threshold = subtype === "receive" ? WORK_THRESHOLD_RECEIVE : WORK_THRESHOLD_SEND;
+
+  try {
+    const workRes = await callNanoRpc({
+      action: "work_generate",
+      hash: targetHash,
+      difficulty: threshold
+    });
+    if (workRes?.work) {
+      return workRes.work;
+    }
+  } catch (_) {
+    // Fallback a cálculo PoW local en navegador
+  }
+
+  if (typeof lib.computeWork === "function") {
+    const localWork = await lib.computeWork(targetHash, { workThreshold: threshold });
+    if (localWork) {
+      return localWork;
+    }
+  }
+
+  throw new Error(`No se pudo generar Proof-of-Work (${subtype}) ni por RPC ni localmente.`);
+}
+
+function signStateSendBlock(lib, params, privateKey) {
+  if (lib.block && typeof lib.block.send === "function") {
+    return lib.block.send(params, privateKey);
+  }
+
+  if (typeof lib.createBlock === "function") {
+    const nextBalanceRaw = (BigInt(params.walletBalanceRaw) - BigInt(params.amountRaw)).toString();
+    const created = lib.createBlock(privateKey, {
+      work: params.work,
+      previous: params.frontier,
+      representative: params.representativeAddress,
+      balance: nextBalanceRaw,
+      link: params.toAddress
+    });
+    return created.block;
+  }
+
+  throw new Error("La librería Nano cargada no soporta firma de bloques SEND.");
+}
+
+function signStateReceiveBlock(lib, params, privateKey) {
+  if (lib.block && typeof lib.block.receive === "function") {
+    return lib.block.receive(params, privateKey);
+  }
+
+  if (typeof lib.createBlock === "function") {
+    const nextBalanceRaw = (BigInt(params.walletBalanceRaw) + BigInt(params.amountRaw)).toString();
+    const created = lib.createBlock(privateKey, {
+      work: params.work,
+      previous: params.frontier,
+      representative: params.representativeAddress,
+      balance: nextBalanceRaw,
+      link: params.transactionHash
+    });
+    return created.block;
+  }
+
+  throw new Error("La librería Nano cargada no soporta firma de bloques RECEIVE.");
+}
+
+/* ------------------------------------------------------------------------
+   4. EMBOLSADO AUTOMÁTICO DE DEPÓSITOS PENDIENTES (RECEIVE / OPEN)
+   ------------------------------------------------------------------------ */
+
+export function receivePending(seedOrMnemonic, expectedAddress = "", accountIndex = 0) {
+  const task = async () => {
+    const lib = getNanoLib();
+    if (!lib) return [];
+
+    let derived = null;
+    try {
+      derived = deriveAccountFromSecret(seedOrMnemonic, accountIndex);
+      const address = String(expectedAddress || derived.address).trim().toLowerCase();
+
+      if (!isValidNanoAddress(address) || address !== derived.address) {
+        throw new Error("La dirección activa no coincide con la semilla local.");
+      }
+
+      // 1. Consultar bloques pendientes desde 0.1 CHK (10^19 raw = 1e-11 XNO)
+      let pendingRes = null;
+      try {
+        pendingRes = await callNanoRpc({
+          action: "receivable",
+          account: address,
+          count: "20",
+          threshold: MIN_RECEIVABLE_RAW
+        });
+      } catch (_) {
+        pendingRes = await callNanoRpc({
+          action: "accounts_pending",
+          accounts: [address],
+          count: "20",
+          threshold: MIN_RECEIVABLE_RAW
+        });
+      }
+
+      const blocksMap = pendingRes?.blocks?.[address] || pendingRes?.blocks || {};
+      const entries =
+        blocksMap && typeof blocksMap === "object" && !Array.isArray(blocksMap)
+          ? Object.entries(blocksMap)
+          : [];
+
+      if (entries.length === 0) return [];
+
+      // 2. Consultar estado actual (o detectar cuenta sin abrir)
+      let accountInfo = await callNanoRpc({
+        action: "account_info",
+        account: address,
+        representative: "true"
+      });
+
+      let isUnopened = accountInfo.error === "Account not found";
+      let frontier = isUnopened ? ZERO_FRONTIER : String(accountInfo.frontier || ZERO_FRONTIER);
+      let balanceRaw = isUnopened ? 0n : BigInt(accountInfo.balance || "0");
+      const representative =
+        (!isUnopened && accountInfo.representative) || NANO_CONFIG.defaultRepresentative;
+
+      const pocketedHashes = [];
+
+      for (const [sendHash, rawVal] of entries) {
+        const amountRawStr =
+          typeof rawVal === "object" ? String(rawVal.amount || "0") : String(rawVal || "0");
+        if (!/^\d+$/.test(amountRawStr) || BigInt(amountRawStr) <= 0n) continue;
+
+        const workTarget = isUnopened ? derived.publicKey : frontier;
+        const work = await resolveBlockWork(lib, workTarget, "receive");
+
+        const signedBlock = signStateReceiveBlock(
+          lib,
+          {
+            walletBalanceRaw: balanceRaw.toString(),
+            toAddress: address,
+            representativeAddress: representative,
+            frontier,
+            transactionHash: sendHash,
+            amountRaw: amountRawStr,
+            work
+          },
+          derived.privateKey
+        );
+
+        const processRes = await callNanoRpc({
+          action: "process",
+          json_block: "true",
+          subtype: isUnopened ? "open" : "receive",
+          block: signedBlock
+        });
+
+        if (processRes?.hash) {
+          pocketedHashes.push(processRes.hash);
+          frontier = processRes.hash;
+          balanceRaw += BigInt(amountRawStr);
+          isUnopened = false;
+          console.info(`[NANFLIX WALLET] ✔ Bloque RECEIVE confirmado: ${processRes.hash}`);
+        }
+      }
+
+      return pocketedHashes;
+    } finally {
+      if (derived) {
+        derived.privateKey = null;
+        derived.seed = null;
+      }
+    }
+  };
+
+  walletTxQueue = walletTxQueue.then(task, task);
+  return walletTxQueue;
+}
+
+/* ------------------------------------------------------------------------
+   5. LIQUIDACIÓN MULTI-DESTINATARIO ENCADENADA (CREADOR + NODOS + TEATRO)
+   ------------------------------------------------------------------------ */
+
+function resolveRecipientRawAmount(recipient) {
+  if (recipient?.amountRaw !== undefined && recipient?.amountRaw !== null) {
+    const rawStr = String(recipient.amountRaw).trim();
+    if (/^\d+$/.test(rawStr)) {
+      return BigInt(rawStr);
+    }
+  }
+  if (Number(recipient?.amountXno) > 0) {
+    return xnoToRawBigInt(recipient.amountXno);
+  }
+  if (Number(recipient?.chk) > 0) {
+    return chkToRawBigInt(recipient.chk);
+  }
+  return 0n;
+}
+
+export function sendBatchPayout({ seed, fromAddress, recipients = [], accountIndex = 0 } = {}) {
+  const task = async () => {
+    const lib = getNanoLib();
+    if (!lib) {
+      throw new Error("Librería nanocurrency.min.js no disponible.");
+    }
+
+    if (!seed) {
+      throw new Error("No hay semilla soberana activa en RAM para firmar bloques.");
+    }
+
+    const validRecipients = (Array.isArray(recipients) ? recipients : [])
+      .map(r => ({
+        role: r.role || "PEER",
+        address: String(r.address || "").trim().toLowerCase(),
+        rawAmount: resolveRecipientRawAmount(r)
+      }))
+      .filter(r => isValidNanoAddress(r.address) && r.rawAmount > 0n);
+
+    if (validRecipients.length === 0) {
+      return [];
+    }
+
+    let derived = null;
+    try {
+      derived = deriveAccountFromSecret(seed, accountIndex);
+      const sender = String(fromAddress || derived.address).trim().toLowerCase();
+
+      if (sender !== derived.address) {
+        throw new Error("La dirección origen no corresponde con la semilla desbloqueada.");
+      }
+
+      const externalRecipients = validRecipients.filter(r => r.address !== sender);
+      if (externalRecipients.length === 0) {
+        return [];
+      }
+
+      // 1. Obtener frontera y balance confirmado actual desde RPC
+      const infoRes = await callNanoRpc({
+        action: "account_info",
+        account: sender,
+        representative: "true"
+      });
+
+      if (infoRes.error === "Account not found" || !infoRes.frontier) {
+        throw new Error("La cuenta Nano aún no tiene bloques confirmados en la red.");
+      }
+
+      let currentFrontier = String(infoRes.frontier);
+      let currentBalanceRaw = BigInt(infoRes.balance || "0");
+      const representative = infoRes.representative || NANO_CONFIG.defaultRepresentative;
+
+      const totalRequiredRaw = externalRecipients.reduce((acc, r) => acc + r.rawAmount, 0n);
+      if (currentBalanceRaw < totalRequiredRaw) {
+        throw new Error(
+          `Saldo on-chain insuficiente (${rawToXnoExact(currentBalanceRaw)} XNO < ${rawToXnoExact(totalRequiredRaw)} XNO).`
+        );
+      }
+
+      const confirmedHashes = [];
+
+      // 2. Firmar y transmitir cada bloque SEND encadenando currentFrontier
+      for (const target of externalRecipients) {
+        const work = await resolveBlockWork(lib, currentFrontier, "send");
+
+        const signedBlock = signStateSendBlock(
+          lib,
+          {
+            walletBalanceRaw: currentBalanceRaw.toString(),
+            fromAddress: sender,
+            toAddress: target.address,
+            representativeAddress: representative,
+            frontier: currentFrontier,
+            amountRaw: target.rawAmount.toString(),
+            work
+          },
+          derived.privateKey
+        );
+
+        const processRes = await callNanoRpc({
+          action: "process",
+          json_block: "true",
+          subtype: "send",
+          block: signedBlock
+        });
+
+        if (!processRes?.hash) {
+          throw new Error(processRes?.error || `El nodo RPC rechazó el bloque SEND para ${target.role}.`);
+        }
+
+        confirmedHashes.push(processRes.hash);
+        currentFrontier = processRes.hash;
+        currentBalanceRaw -= target.rawAmount;
+
+        console.info(
+          `[NANFLIX WALLET] ✔ SEND [${target.role}] (${rawToXnoExact(target.rawAmount)} XNO) → ${target.address.slice(0, 13)}... | Hash: ${processRes.hash}`
+        );
+      }
+
+      return confirmedHashes;
+    } finally {
+      if (derived) {
+        derived.privateKey = null;
+        derived.seed = null;
+      }
+    }
+  };
+
+  walletTxQueue = walletTxQueue.then(task, task);
+  return walletTxQueue;
+}
+
+/* ------------------------------------------------------------------------
+   6. PUENTE GLOBAL PARA screening.js, taquilla.js Y profile.js
+   ------------------------------------------------------------------------ */
+
+export const NanflixWallet = Object.freeze({
+  generateSovereignWallet,
+  deriveAccountFromSecret,
+  receivePending,
+  sendBatchPayout,
+  xnoToRawBigInt,
+  chkToRawBigInt,
+  rawToXnoExact
+});
+
+if (typeof window !== "undefined") {
+  window.NanflixWallet = NanflixWallet;
+}

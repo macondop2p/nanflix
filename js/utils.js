@@ -1,6 +1,6 @@
 /* ========================================================================
    NANFLIX // 35MM — UTILIDADES DOM, FORMATO XNO/CHK Y CRIPTOGRAFÍA CLIENTE
-   ubicacion: nanflix-pwa/js/utils.js(NO BORRAR)
+   ubicacion: nanflix-pwa/js/utils.js (NO BORRAR)
    ======================================================================== */
 
 import { NANO_CONFIG, CHK_CONFIG } from "./constants.js";
@@ -9,30 +9,34 @@ import { NANO_CONFIG, CHK_CONFIG } from "./constants.js";
 // si cualquier módulo pasa una semilla legacy de 64 hex a wallet.fromSeed / wallet.accounts
 (function patchNanocurrencyWebLegacyGuard() {
   const applyGuard = () => {
-    const w = window.NanocurrencyWeb?.wallet;
-    if (!w || w.__nanflixPatched) return;
+    try {
+      const w = window.NanocurrencyWeb?.wallet;
+      if (!w || w.__nanflixPatched) return;
 
-    if (typeof w.fromSeed === "function" && typeof w.fromLegacySeed === "function") {
-      const origFromSeed = w.fromSeed.bind(w);
-      w.fromSeed = (seed, ...rest) => {
-        if (typeof seed === "string" && /^[0-9a-fA-F]{64}$/.test(seed.trim())) {
-          return w.fromLegacySeed(seed.trim(), ...rest);
-        }
-        return origFromSeed(seed, ...rest);
-      };
+      if (typeof w.fromSeed === "function" && typeof w.fromLegacySeed === "function") {
+        const origFromSeed = w.fromSeed.bind(w);
+        w.fromSeed = (seed, ...rest) => {
+          if (typeof seed === "string" && /^[0-9a-fA-F]{64}$/.test(seed.trim())) {
+            return w.fromLegacySeed(seed.trim(), ...rest);
+          }
+          return origFromSeed(seed, ...rest);
+        };
+      }
+
+      if (typeof w.accounts === "function" && typeof w.legacyAccounts === "function") {
+        const origAccounts = w.accounts.bind(w);
+        w.accounts = (seed, ...rest) => {
+          if (typeof seed === "string" && /^[0-9a-fA-F]{64}$/.test(seed.trim())) {
+            return w.legacyAccounts(seed.trim(), ...rest);
+          }
+          return origAccounts(seed, ...rest);
+        };
+      }
+
+      w.__nanflixPatched = true;
+    } catch (_) {
+      // No bloquear la inicialización de la app si el objeto global aún no está listo
     }
-
-    if (typeof w.accounts === "function" && typeof w.legacyAccounts === "function") {
-      const origAccounts = w.accounts.bind(w);
-      w.accounts = (seed, ...rest) => {
-        if (typeof seed === "string" && /^[0-9a-fA-F]{64}$/.test(seed.trim())) {
-          return w.legacyAccounts(seed.trim(), ...rest);
-        }
-        return origAccounts(seed, ...rest);
-      };
-    }
-
-    w.__nanflixPatched = true;
   };
 
   applyGuard();
@@ -62,12 +66,17 @@ export const pad2 = num => String(num).padStart(2, "0");
  */
 export function renderChkIconSvg(size = 14) {
   chkGradientSeq += 1;
-  const uid = `chkGrad_${size}_${chkGradientSeq}`;
-  const cyan = CHK_CONFIG?.brandColors?.cyan || "#00F0FF";
-  const emerald = CHK_CONFIG?.brandColors?.emerald || "#00E676";
+  const safeSize = Math.max(8, Math.min(128, Number(size) || 14));
+  const uid = `chkGrad_${safeSize}_${chkGradientSeq}`;
+  const cyan = /^#[0-9a-fA-F]{6}$/.test(CHK_CONFIG?.brandColors?.cyan || "")
+    ? CHK_CONFIG.brandColors.cyan
+    : "#00F0FF";
+  const emerald = /^#[0-9a-fA-F]{6}$/.test(CHK_CONFIG?.brandColors?.emerald || "")
+    ? CHK_CONFIG.brandColors.emerald
+    : "#00E676";
 
   return `
-    <svg class="chk-icon" width="${size}" height="${size}" viewBox="0 0 100 100" fill="none" aria-hidden="true">
+    <svg class="chk-icon" width="${safeSize}" height="${safeSize}" viewBox="0 0 100 100" fill="none" aria-hidden="true">
       <defs>
         <linearGradient id="${uid}" x1="15%" y1="50%" x2="85%" y2="50%">
           <stop offset="0%" stop-color="${cyan}"/>
@@ -80,16 +89,50 @@ export function renderChkIconSvg(size = 14) {
   `.trim();
 }
 
+function expandScientificDecimal(value) {
+  const str = String(value ?? "0").trim();
+  if (/^\d+(\.\d+)?$/.test(str)) return str;
+
+  const match = str.match(/^(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/);
+  if (!match) return null;
+
+  const whole = match[1];
+  const frac = match[2] || "";
+  const exp = parseInt(match[3], 10);
+  const digits = whole + frac;
+  const pointIndex = whole.length + exp;
+
+  if (pointIndex <= 0) {
+    return `0.${"0".repeat(Math.abs(pointIndex))}${digits}`;
+  }
+  if (pointIndex >= digits.length) {
+    return `${digits}${"0".repeat(pointIndex - digits.length)}`;
+  }
+  return `${digits.slice(0, pointIndex)}.${digits.slice(pointIndex)}`;
+}
+
 export function xnoToChk(xnoAmount) {
   const num = Number(xnoAmount);
   if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.round(num * CHKS_PER_XNO);
+
+  try {
+    const raw = BigInt(xnoToRaw(num));
+    const whole = raw / RAW_PER_CHK;
+    const remainder = raw % RAW_PER_CHK;
+    const rounded = remainder * 2n >= RAW_PER_CHK ? whole + 1n : whole;
+    return rounded <= BigInt(Number.MAX_SAFE_INTEGER)
+      ? Number(rounded)
+      : Number.MAX_SAFE_INTEGER;
+  } catch {
+    return Math.round(num * CHKS_PER_XNO);
+  }
 }
 
 export function chkToXno(chkAmount, decimals = 10) {
   const num = Number(chkAmount);
   if (!Number.isFinite(num) || num <= 0) return 0;
-  return Number((num / CHKS_PER_XNO).toFixed(decimals));
+  const raw = BigInt(Math.round(num)) * RAW_PER_CHK;
+  return rawToXno(raw.toString(), decimals);
 }
 
 export function formatChk(chkAmount, { compact = false, withIcon = false } = {}) {
@@ -117,38 +160,48 @@ export function formatXno(amount, decimals = 4) {
   if (!Number.isFinite(num) || num <= 0) {
     return `${(0).toFixed(decimals)} ${symbol}`;
   }
+  if (num < 0.000001) {
+    return `${num.toFixed(10).replace(/\.?0+$/, "")} ${symbol}`;
+  }
   if (num < 0.0001) {
-    return `${num.toFixed(6)} ${symbol}`;
+    return `${num.toFixed(6).replace(/\.?0+$/, "")} ${symbol}`;
   }
   return `${num.toFixed(decimals)} ${symbol}`;
 }
 
 /**
  * Formatea un monto XNO junto con su equivalente estético en CHK.
- * Ej: "1.00M CHK (0.0001 Ӿ)"
+ * Ej: "1.00M CHK (0.0001 Ӿ)" o "851 CHK (0.0000000851 Ӿ)"
  */
 export function formatChkWithXno(xnoAmount, { compactChk = true, xnoDecimals = 4 } = {}) {
   const chks = xnoToChk(xnoAmount);
   return `${formatChk(chks, { compact: compactChk })} (${formatXno(xnoAmount, xnoDecimals)})`;
 }
 
+export function normalizeNanoAddress(addr) {
+  if (typeof addr !== "string") return "";
+  return addr.trim().toLowerCase().replace(/^xrb_/, "nano_");
+}
+
 export function isValidNanoAddress(addr) {
-  if (typeof addr !== "string" || !NANO_ADDRESS_REGEX.test(addr)) return false;
+  const normalized = normalizeNanoAddress(addr);
+  if (!NANO_ADDRESS_REGEX.test(normalized)) return false;
 
   const nanoLib = getNanoCryptoLib();
   if (nanoLib?.tools?.validateAddress) {
-    return nanoLib.tools.validateAddress(addr);
+    return nanoLib.tools.validateAddress(normalized);
   }
   if (typeof nanoLib?.checkAddress === "function") {
-    return nanoLib.checkAddress(addr);
+    return nanoLib.checkAddress(normalized);
   }
   return true;
 }
 
 export function shortenNano(addr) {
-  if (!addr || typeof addr !== "string") return "SIN BILLETERA XNO";
-  if (addr.length < 20) return addr;
-  return `${addr.slice(0, 11)}...${addr.slice(-7)}`;
+  const normalized = normalizeNanoAddress(addr);
+  if (!normalized) return "SIN BILLETERA XNO";
+  if (normalized.length < 20) return normalized;
+  return `${normalized.slice(0, 11)}...${normalized.slice(-7)}`;
 }
 
 /* ------------------------------------------------------------------------
@@ -156,16 +209,16 @@ export function shortenNano(addr) {
    ------------------------------------------------------------------------ */
 
 export function xnoToRaw(xnoAmount) {
-  const str = String(xnoAmount ?? "0").trim();
-  if (!/^\d+(\.\d+)?$/.test(str)) {
+  const expanded = expandScientificDecimal(xnoAmount);
+  if (!expanded) {
     throw new Error(`[NANFLIX XNO] Monto inválido para conversión a raw: ${xnoAmount}`);
   }
-  const [whole, frac = ""] = str.split(".");
+  const [whole, frac = ""] = expanded.split(".");
   const paddedFrac = frac.padEnd(30, "0").slice(0, 30);
   return (BigInt(whole) * RAW_PER_XNO + BigInt(paddedFrac)).toString();
 }
 
-export function rawToXno(rawAmount, decimals = 6) {
+export function rawToXno(rawAmount, decimals = 10) {
   const cleaned = String(rawAmount ?? "0").trim();
   if (!/^\d+$/.test(cleaned)) return 0;
 
@@ -184,7 +237,8 @@ export function chkToRaw(chkAmount) {
 export function rawToChk(rawAmount) {
   const cleaned = String(rawAmount ?? "0").trim();
   if (!/^\d+$/.test(cleaned)) return 0;
-  return Number(BigInt(cleaned) / RAW_PER_CHK);
+  const chks = BigInt(cleaned) / RAW_PER_CHK;
+  return chks <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(chks) : Number.MAX_SAFE_INTEGER;
 }
 
 /* ------------------------------------------------------------------------
@@ -230,10 +284,6 @@ function getNanoCryptoLib() {
 /**
  * Genera o restaura una billetera Nano (XNO) real mediante Ed25519 + Blake2b.
  * Soporta semillas BIP39 (128 hex), mnemónicos (24 palabras) y semillas legacy (64 hex).
- *
- * @param {string} [existingSeedOrMnemonic] - Semilla hex (64 o 128 chars) o frase de 24 palabras.
- * @param {number} [accountIndex=0] - Índice de derivación de cuenta.
- * @returns {{ seed: string, mnemonic: string, privateKey: string, publicKey: string, address: string }}
  */
 export function deriveRealNanoWallet(existingSeedOrMnemonic = null, accountIndex = 0) {
   const nanoLib = getNanoCryptoLib();
@@ -245,9 +295,7 @@ export function deriveRealNanoWallet(existingSeedOrMnemonic = null, accountIndex
     ? existingSeedOrMnemonic.trim()
     : "";
 
-  // A. Soporte para nanocurrency-web (window.NanocurrencyWeb)
   if (nanoLib.wallet) {
-    // Caso 1: Generación nueva estándar BIP39 (128 hex / 64 bytes + 24 palabras)
     if (!input) {
       const generated = nanoLib.wallet.generate();
       const account = accountIndex === 0
@@ -259,11 +307,10 @@ export function deriveRealNanoWallet(existingSeedOrMnemonic = null, accountIndex
         mnemonic: generated.mnemonic || "",
         privateKey: account.privateKey,
         publicKey: account.publicKey,
-        address: account.address
+        address: normalizeNanoAddress(account.address)
       };
     }
 
-    // Caso 2: Restauración desde frase mnemónica BIP39 (palabras separadas por espacio)
     if (input.includes(" ") && typeof nanoLib.wallet.fromMnemonic === "function") {
       const restored = nanoLib.wallet.fromMnemonic(input.toLowerCase());
       const account = accountIndex === 0
@@ -275,11 +322,10 @@ export function deriveRealNanoWallet(existingSeedOrMnemonic = null, accountIndex
         mnemonic: restored.mnemonic || input.toLowerCase(),
         privateKey: account.privateKey,
         publicKey: account.publicKey,
-        address: account.address
+        address: normalizeNanoAddress(account.address)
       };
     }
 
-    // Caso 3: Restauración desde semilla BIP39 de 128 caracteres hex (64 bytes)
     if (HEX_128_REGEX.test(input)) {
       const seed128 = input.toUpperCase();
       const [account] = nanoLib.wallet.accounts(seed128, accountIndex, accountIndex);
@@ -288,11 +334,10 @@ export function deriveRealNanoWallet(existingSeedOrMnemonic = null, accountIndex
         mnemonic: "",
         privateKey: account.privateKey,
         publicKey: account.publicKey,
-        address: account.address
+        address: normalizeNanoAddress(account.address)
       };
     }
 
-    // Caso 4: Restauración desde semilla Legacy de 64 caracteres hex (32 bytes)
     if (HEX_64_REGEX.test(input)) {
       const seed64 = input.toUpperCase();
       const account = typeof nanoLib.wallet.legacyAccounts === "function"
@@ -304,7 +349,7 @@ export function deriveRealNanoWallet(existingSeedOrMnemonic = null, accountIndex
         mnemonic: "",
         privateKey: account.privateKey,
         publicKey: account.publicKey,
-        address: account.address
+        address: normalizeNanoAddress(account.address)
       };
     }
 
@@ -313,7 +358,6 @@ export function deriveRealNanoWallet(existingSeedOrMnemonic = null, accountIndex
     );
   }
 
-  // B. Soporte para nanocurrency standalone (semillas de 64 hex / 32 bytes)
   if (
     typeof nanoLib.deriveSecretKey === "function" &&
     typeof nanoLib.derivePublicKey === "function" &&
@@ -325,7 +369,9 @@ export function deriveRealNanoWallet(existingSeedOrMnemonic = null, accountIndex
     }
     const privateKey = nanoLib.deriveSecretKey(seed, accountIndex);
     const publicKey = nanoLib.derivePublicKey(privateKey);
-    const address = nanoLib.deriveAddress(publicKey, { useNanoPrefix: true });
+    const address = normalizeNanoAddress(
+      nanoLib.deriveAddress(publicKey, { useNanoPrefix: true })
+    );
 
     return {
       seed,

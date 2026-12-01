@@ -31,6 +31,7 @@ import {
   syncRemoteSessionOnBoot
 } from "./js/profile.js";
 import { apiGetCatalogPointer } from "./js/sheets-api.js";
+import "./js/nano.js";
 
 const VALID_VIEWS = new Set([
   "cartelera",
@@ -110,6 +111,7 @@ function handleLaunchParams() {
   const nanoUri = params.get("nano");
   if (nanoUri) {
     console.info("[NANFLIX XNO] Solicitud de pago Nano recibida:", nanoUri);
+    state.pendingNanoUri = nanoUri;
     openTaquilla();
     handled = true;
   }
@@ -123,24 +125,34 @@ function handleLaunchParams() {
  * 5. Sincronización asíncrona en segundo plano (Sheets + RPC Nano + Catálogo PGP/WebTorrent)
  */
 async function syncProductionNetworkState() {
-  // A. Rehidratar perfil desde Google Sheets si existe sesión provisionada
-  await syncRemoteSessionOnBoot();
+  const tasks = [
+    // A. Rehidratar perfil desde Google Sheets si existe sesión provisionada
+    syncRemoteSessionOnBoot(),
 
-  // B. Consultar balance real y embolsar bloques pendientes en la red Nano (XNO)
+    // B. Obtener puntero magnético del catálogo desde Sheets y verificar firma PGP (macondo-claves)
+    (async () => {
+      try {
+        const pointerRes = await apiGetCatalogPointer();
+        if (pointerRes?.ok && pointerRes.magnetURI) {
+          await syncCatalogFromMagnetPointer(pointerRes.magnetURI);
+          renderCatalog();
+          initMagnetSelector();
+        }
+      } catch (err) {
+        console.warn(
+          "[NANFLIX BOOT] Sincronización de catálogo P2P diferida (usando caché verificada):",
+          err.message
+        );
+      }
+    })()
+  ];
+
+  // C. Consultar balance real y embolsar bloques pendientes en la red Nano (XNO) sin esperar a Sheets
   if (state.identity?.provisioned) {
-    syncOnChainNanoBalance({ silent: true });
+    tasks.push(syncOnChainNanoBalance({ silent: true }));
   }
 
-  // C. Obtener puntero magnético del catálogo desde Sheets y verificar firma PGP (macondo-claves)
-  try {
-    const pointerRes = await apiGetCatalogPointer();
-    if (pointerRes?.ok && pointerRes.magnetURI) {
-      await syncCatalogFromMagnetPointer(pointerRes.magnetURI);
-      initMagnetSelector();
-    }
-  } catch (err) {
-    console.warn("[NANFLIX BOOT] Sincronización de catálogo P2P diferida (usando caché verificada):", err.message);
-  }
+  await Promise.allSettled(tasks);
 }
 
 /**

@@ -1,6 +1,6 @@
 /* ========================================================================
    NANFLIX // 35MM — ESTADO CENTRALIZADO Y PERSISTENCIA EN LOCALSTORAGE
-   ubicacion: nanflix-pwa/js/state.js(NO BORRAR)
+   ubicacion: nanflix-pwa/js/state.js (NO BORRAR)
    ======================================================================== */
 
 import {
@@ -8,15 +8,22 @@ import {
   CUSTODIAL_IDENTITY,
   PLAYER_RANKS
 } from "./constants.js";
-import { isValidNanoAddress, formatXno } from "./utils.js";
+import { isValidNanoAddress, formatChkWithXno } from "./utils.js";
 
 const STORAGE_KEY = ENV_CONFIG.storageKey;
 
+function roundExactXno(val, decimals = 10) {
+  const num = Number(val);
+  return Number.isFinite(num) ? Number(num.toFixed(decimals)) : 0;
+}
+
 export const state = {
-  // Economía Nano (XNO) on-chain + balance sincronizado
+  // Economía Nano (XNO / CHK) on-chain + balance sincronizado (10 decimales = 1 CHK)
   balance: 0,
   pendingReceivable: 0,
+  reservedEscrowXno: 0,
   chainFrontier: "",
+  onChainFrontier: "", // Alias sincronizado para taquilla.js
   chainRepresentative: "",
   lastChainSync: null,
 
@@ -65,6 +72,7 @@ export const state = {
     sovereignGenerated: false,
     sovereignLinked: false,
     lastBindingCertificate: "",
+    unlockedSeed: "", // Semilla activa en RAM para firma de bloques SEND/RECEIVE
     sovereign: {
       alias: "",
       pgpFingerprint: "",
@@ -72,7 +80,8 @@ export const state = {
       pgpPublicKey: "",
       pgpPrivateKey: "", // Armored cifrada con passphrase del usuario
       nanoAddress: "",
-      nanoSeed: ""       // 64-hex Ed25519
+      nanoSeed: "",      // 64-hex o 128-hex Ed25519
+      nanoMnemonic: ""   // Frase mnemónica de respaldo de 24 palabras
     }
   }
 };
@@ -96,7 +105,6 @@ function isLegacySimulatedIdentity(savedIdentity) {
 export function clearSessionStorage() {
   try {
     localStorage.removeItem(STORAGE_KEY);
-    // Eliminar también la clave heredada de simulación si existiera
     localStorage.removeItem("nanflix_35mm_session_v1");
   } catch (err) {
     console.warn("[NANFLIX STORAGE] Error al limpiar localStorage:", err);
@@ -108,17 +116,20 @@ export function clearSessionStorage() {
  */
 export function saveSessionToStorage() {
   try {
+    // No persistimos unlockedSeed duplicado ni el escrow temporal de una sala abierta
+    const { unlockedSeed: _omitRamSeed, ...persistedIdentity } = state.identity;
+
     const snapshot = {
       envMode: ENV_CONFIG.mode,
-      balance: state.balance,
-      pendingReceivable: state.pendingReceivable,
-      chainFrontier: state.chainFrontier,
+      balance: roundExactXno(state.balance, 10),
+      pendingReceivable: roundExactXno(state.pendingReceivable, 10),
+      chainFrontier: state.chainFrontier || state.onChainFrontier || "",
       chainRepresentative: state.chainRepresentative,
       lastChainSync: state.lastChainSync,
-      boothEarned: state.boothEarned,
+      boothEarned: roundExactXno(state.boothEarned, 10),
       ledger: state.ledger.slice(0, 50),
       gamification: state.gamification,
-      identity: state.identity,
+      identity: persistedIdentity,
       savedAt: new Date().toISOString()
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
@@ -147,13 +158,14 @@ export function loadSessionFromStorage() {
     }
 
     if (typeof saved.balance === "number" && Number.isFinite(saved.balance)) {
-      state.balance = saved.balance;
+      state.balance = roundExactXno(saved.balance, 10);
     }
     if (typeof saved.pendingReceivable === "number" && Number.isFinite(saved.pendingReceivable)) {
-      state.pendingReceivable = saved.pendingReceivable;
+      state.pendingReceivable = roundExactXno(saved.pendingReceivable, 10);
     }
     if (typeof saved.chainFrontier === "string") {
       state.chainFrontier = saved.chainFrontier;
+      state.onChainFrontier = saved.chainFrontier;
     }
     if (typeof saved.chainRepresentative === "string") {
       state.chainRepresentative = saved.chainRepresentative;
@@ -162,7 +174,7 @@ export function loadSessionFromStorage() {
       state.lastChainSync = saved.lastChainSync;
     }
     if (typeof saved.boothEarned === "number" && Number.isFinite(saved.boothEarned)) {
-      state.boothEarned = saved.boothEarned;
+      state.boothEarned = roundExactXno(saved.boothEarned, 10);
     }
     if (Array.isArray(saved.ledger)) {
       state.ledger = saved.ledger;
@@ -179,13 +191,23 @@ export function loadSessionFromStorage() {
           ...(saved.identity.sovereign || {})
         }
       };
-      state.identity.provisioned = Boolean(
+
+      const hasValidAddr = Boolean(
         state.identity.activeNanoAddress && isValidNanoAddress(state.identity.activeNanoAddress)
       );
+      state.identity.provisioned = hasValidAddr;
+
+      // Hidratar semilla activa en RAM si la bóveda soberana está vinculada
+      if (state.identity.mode === "advanced" && state.identity.sovereign?.nanoSeed) {
+        state.identity.unlockedSeed = state.identity.sovereign.nanoSeed;
+      }
     }
 
+    // Garantizar que ningún escrow interrumpido quede bloqueado tras recargar
+    state.reservedEscrowXno = 0;
+
     console.info(
-      `[NANFLIX STORAGE] Sesión de producción restaurada: ${state.identity.activeAlias} [${state.identity.mode.toUpperCase()}] | Saldo: ${formatXno(state.balance)}.`
+      `[NANFLIX STORAGE] Sesión de producción restaurada: ${state.identity.activeAlias} [${state.identity.mode.toUpperCase()}] | Saldo: ${formatChkWithXno(state.balance, { compactChk: true })}.`
     );
     return true;
   } catch (err) {
@@ -195,7 +217,7 @@ export function loadSessionFromStorage() {
 }
 
 /**
- * Actualiza el estado con datos confirmados en vivo por el nodo RPC de Nano (XNO)
+ * Actualiza el estado con datos confirmados en vivo por el nodo RPC de Nano (XNO / CHK)
  */
 export function applyOnChainAccountState({
   balanceXno,
@@ -204,13 +226,18 @@ export function applyOnChainAccountState({
   representative = ""
 }) {
   if (typeof balanceXno === "number" && Number.isFinite(balanceXno)) {
-    state.balance = Number(balanceXno.toFixed(6));
+    state.balance = roundExactXno(balanceXno, 10);
   }
   if (typeof pendingXno === "number" && Number.isFinite(pendingXno)) {
-    state.pendingReceivable = Number(pendingXno.toFixed(6));
+    state.pendingReceivable = roundExactXno(pendingXno, 10);
   }
-  if (frontier) state.chainFrontier = frontier;
-  if (representative) state.chainRepresentative = representative;
+  if (frontier) {
+    state.chainFrontier = frontier;
+    state.onChainFrontier = frontier;
+  }
+  if (representative) {
+    state.chainRepresentative = representative;
+  }
   state.lastChainSync = new Date().toISOString();
 
   saveSessionToStorage();
@@ -249,11 +276,15 @@ export function applyRemoteSessionPayload(res) {
     if (typeof res.identity.sovereignLinked === "boolean") {
       state.identity.sovereignLinked = res.identity.sovereignLinked;
     }
+
+    if (state.identity.mode === "advanced" && state.identity.sovereign?.nanoSeed) {
+      state.identity.unlockedSeed = state.identity.sovereign.nanoSeed;
+    }
   }
 
   // Solo aplica balance de Sheets si aún no hay sincronización on-chain reciente
   if (typeof res.balance === "number" && Number.isFinite(res.balance) && !state.lastChainSync) {
-    state.balance = res.balance;
+    state.balance = roundExactXno(res.balance, 10);
   }
 
   if (res.gamification) {
@@ -263,12 +294,12 @@ export function applyRemoteSessionPayload(res) {
     };
   }
 
-  if (Array.isArray(res.ledger)) {
+  if (Array.isArray(res.ledger) && res.ledger.length > 0 && state.ledger.length === 0) {
     state.ledger = res.ledger;
   }
 
   console.info(
-    `[NANFLIX STATE] Estado sincronizado desde Google Sheets (${state.identity.activeAlias} | ${formatXno(state.balance)}).`
+    `[NANFLIX STATE] Estado sincronizado desde Google Sheets (${state.identity.activeAlias} | ${formatChkWithXno(state.balance, { compactChk: true })}).`
   );
   saveSessionToStorage();
   return true;

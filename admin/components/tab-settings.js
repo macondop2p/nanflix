@@ -118,8 +118,15 @@ export function renderTabSettings() {
           <div class="card-header">
             <h2>Ӿ ECONOMÍA NANO (XNO), BILLETERA OPERATIVA Y NODO P2P</h2>
             <div class="btn-group">
+              <span id="adminActiveWalletPill" class="pill" title="Cuenta operativa activa para pagos a seeders/PTQVI">
+                Wallet: Sin desbloquear
+              </span>
               <span id="adminNanoBalanceDisplay" class="pill" aria-live="polite">Balance: —</span>
-              <button type="button" id="refreshAdminNanoBalanceBtn" class="btn btn-secondary" title="Consultar saldo confirmado y pendiente on-chain">
+              <button
+                type="button"
+                id="refreshAdminNanoBalanceBtn"
+                class="btn btn-secondary"
+                title="Consultar saldo confirmado y pendiente on-chain">
                 🔄 ACTUALIZAR SALDO
               </button>
               <button type="button" id="saveNetworkConfigBtn" class="btn btn-primary">
@@ -136,6 +143,8 @@ export function renderTabSettings() {
                 id="theaterWalletInput"
                 spellcheck="false"
                 autocomplete="off"
+                pattern="^(nano|xrb)_[13][13456789abcdefghijkmnopqrstuwxyz]{59}$"
+                title="Dirección Nano válida (nano_1... o nano_3...)"
                 placeholder="nano_1..." />
             </div>
 
@@ -144,17 +153,18 @@ export function renderTabSettings() {
               <input
                 type="number"
                 id="pricePerChunkInput"
-                step="0.0000000001"
+                step="any"
                 min="0"
                 value="0.0000000001" />
             </div>
 
             <div class="field-block">
-              <label for="nanoRpcPresetSelect">PERFIL NODO RPC NANO</label>
+              <label for="nanoRpcPresetSelect">PERFIL NODO RPC NANO (CON CORS)</label>
               <select id="nanoRpcPresetSelect">
-                <option value="http://127.0.0.1:7076">Nodo Local Dedicado (127.0.0.1:7076)</option>
-                <option value="https://rpc.nano.to">Público Rápido (rpc.nano.to)</option>
+                <option value="https://rpc.nano.to" selected>Público Rápido CORS (rpc.nano.to)</option>
+                <option value="http://127.0.0.1:9000/api/nano-rpc">Puente PTQVI Local (127.0.0.1:9000/api/nano-rpc)</option>
                 <option value="https://nano.app/api/rpc">Respaldo Comunitario (nano.app)</option>
+                <option value="http://127.0.0.1:7076">Nodo nano_node directo (127.0.0.1:7076 · Sin CORS)</option>
                 <option value="custom">Endpoint Personalizado...</option>
               </select>
             </div>
@@ -168,7 +178,7 @@ export function renderTabSettings() {
                 id="nanoRpcUrlInput"
                 spellcheck="false"
                 autocomplete="off"
-                value="http://127.0.0.1:7076" />
+                value="https://rpc.nano.to" />
             </div>
 
             <div class="field-block">

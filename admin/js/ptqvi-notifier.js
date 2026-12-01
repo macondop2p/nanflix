@@ -9,8 +9,12 @@ import { logAdmin, isValidNanoAddress } from "./utils.js";
 
 const SESSION_SEED_KEY = "nanflix_admin_nano_seed";
 const SESSION_KEYTYPE_KEY = "nanflix_admin_nano_keytype";
+const SESSION_INDEX_KEY = "nanflix_admin_nano_index";
 const LOCAL_ADDR_KEY = "nanflix_admin_nano_addr";
 const LOG_TAG = "[NANFLIX ADMIN // PTQVI-PAY]";
+
+// Evita doble envío on-chain si se dispara dos veces seguidas la misma bobina
+const inFlightReplications = new Map();
 
 function logPtqvi(level, message, { ui = false, meta = null } = {}) {
   const logger = console[level] || console.log;
@@ -22,6 +26,10 @@ function logPtqvi(level, message, { ui = false, meta = null } = {}) {
   if (ui) {
     logAdmin(message);
   }
+}
+
+function normalizeNanoAddress(addr) {
+  return String(addr || "").trim().toLowerCase().replace(/^xrb_/, "nano_");
 }
 
 function getPtqviApiBase() {
@@ -44,7 +52,8 @@ function getPreferredLocalTracker() {
 }
 
 /**
- * Asegura que el magnetURI incluya el tracker WebSocket del nodo dedicado PTQVI.
+ * Asegura que el magnetURI incluya el tracker WebSocket del nodo dedicado PTQVI
+ * sin duplicar variantes localhost / 127.0.0.1.
  */
 function injectLocalTracker(magnetURI, trackerUrl = getPreferredLocalTracker()) {
   const clean = String(magnetURI || "").trim();
@@ -55,6 +64,15 @@ function injectLocalTracker(magnetURI, trackerUrl = getPreferredLocalTracker()) 
   if (clean.includes(encodedTracker) || clean.includes(trackerUrl)) {
     return clean;
   }
+
+  const altLocal = trackerUrl.includes("127.0.0.1")
+    ? trackerUrl.replace("127.0.0.1", "localhost")
+    : trackerUrl.replace("localhost", "127.0.0.1");
+
+  if (altLocal !== trackerUrl && (clean.includes(encodeURIComponent(altLocal)) || clean.includes(altLocal))) {
+    return clean;
+  }
+
   return `${clean}&tr=${encodedTracker}`;
 }
 
@@ -71,7 +89,9 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 12000) {
       throw new Error(`Respuesta no JSON desde PTQVI (HTTP ${res.status}): ${text.slice(0, 120)}`);
     }
     if (!res.ok || data?.ok === false) {
-      throw new Error(data?.error || `Error HTTP ${res.status} en PTQVI`);
+      const err = new Error(data?.error || `Error HTTP ${res.status} en PTQVI`);
+      err.httpStatus = res.status;
+      throw err;
     }
     return data;
   } catch (err) {
@@ -95,28 +115,41 @@ export async function fetchPtqviNodeInfo(apiBaseUrl = getPtqviApiBase()) {
  * Ejecuta el pago on-chain en Nano (XNO) hacia la wallet del nodo PTQVI
  * y ordena el inicio de descarga/replicación directa por WebRTC.
  */
-export async function payAndNotifyPtqviReplication({
+export function payAndNotifyPtqviReplication(params = {}) {
+  const magnetKey = String(params?.reel?.magnetURI || "").trim().toLowerCase();
+  if (!magnetKey) {
+    return Promise.reject(new Error("La bobina no tiene un magnetURI válido para transferir a PTQVI."));
+  }
+
+  if (inFlightReplications.has(magnetKey)) {
+    logPtqvi("warn", "Orden de replicación ya en curso para esta bobina; reutilizando promesa activa.");
+    return inFlightReplications.get(magnetKey);
+  }
+
+  const job = executeReplicationFlow(params).finally(() => {
+    inFlightReplications.delete(magnetKey);
+  });
+
+  inFlightReplications.set(magnetKey, job);
+  return job;
+}
+
+async function executeReplicationFlow({
   reel,
   adminNanoSeed = "",
   adminNanoAddress = "",
   replicationFeeXno = 0.0001,
   adminSecret = "",
+  existingTxHash = "",
   requireOnChainPayment = true
 } = {}) {
-  if (!reel?.magnetURI) {
-    throw new Error("La bobina no tiene un magnetURI válido para transferir a PTQVI.");
-  }
-
   const apiBase = getPtqviApiBase();
   logPtqvi("debug", `Consultando estado y wallet receptora en ${apiBase}/status...`);
 
   const nodeStatus = await fetchPtqviNodeInfo(apiBase);
-  const ptqviWallet = String(
+  const ptqviWallet = normalizeNanoAddress(
     nodeStatus?.nano?.walletAddress || nodeStatus?.nodeWalletAddress || ""
-  )
-    .trim()
-    .toLowerCase()
-    .replace(/^xrb_/, "nano_");
+  );
 
   const feeAmount = Number(replicationFeeXno);
   const effectiveFee = Number.isFinite(feeAmount) && feeAmount >= 0 ? feeAmount : 0.0001;
@@ -130,23 +163,27 @@ export async function payAndNotifyPtqviReplication({
   // Resolver credenciales operativas desde parámetros explícitos o sesión activa de cabina
   const activeSeed = String(adminNanoSeed || sessionStorage.getItem(SESSION_SEED_KEY) || "").trim();
   const activeKeyType = String(sessionStorage.getItem(SESSION_KEYTYPE_KEY) || "seed");
-  const activeSender = String(
+  const activeIndex = Number.parseInt(sessionStorage.getItem(SESSION_INDEX_KEY) || "0", 10) || 0;
+  const activeSender = normalizeNanoAddress(
     adminNanoAddress ||
     localStorage.getItem(LOCAL_ADDR_KEY) ||
     getRuntimeSettings().theaterWallet ||
     ""
-  )
-    .trim()
-    .toLowerCase()
-    .replace(/^xrb_/, "nano_");
+  );
 
-  let txHash = "";
+  let txHash = String(existingTxHash || "").trim().toUpperCase();
 
-  // 1. Ejecutar bloque SEND on-chain hacia la wallet de PTQVI
-  if (effectiveFee > 0 && isValidNanoAddress(ptqviWallet)) {
+  // 1. Ejecutar bloque SEND on-chain hacia la wallet de PTQVI (si no se pasó un comprobante previo)
+  if (!txHash && effectiveFee > 0 && isValidNanoAddress(ptqviWallet)) {
     if (!activeSeed || !isValidNanoAddress(activeSender)) {
       throw new Error(
         "Desbloquea primero la billetera operativa Nano del Admin en [3. CONFIGURACIÓN] para liquidar el almacenamiento en PTQVI."
+      );
+    }
+
+    if (activeSender === ptqviWallet) {
+      throw new Error(
+        `La billetera operativa del Admin (${activeSender.slice(0, 12)}...) coincide con la wallet del nodo PTQVI. Usa cuentas distintas para liquidar en cadena.`
       );
     }
 
@@ -162,6 +199,7 @@ export async function payAndNotifyPtqviReplication({
         fromAddress: activeSender,
         toAddress: ptqviWallet,
         amountXno: effectiveFee,
+        accountIndex: activeIndex,
         keyType: activeKeyType
       });
     } else if (typeof window.sendNanoBlock === "function") {
@@ -189,43 +227,53 @@ export async function payAndNotifyPtqviReplication({
   // 3. Notificar a PTQVI con el comprobante txHash para que inicie la descarga
   logPtqvi("info", `Enviando orden de replicación "${reel.title || "Bobina"}" a ${apiBase}/torrents/replicate...`);
 
-  const payload = await fetchJsonWithTimeout(
-    `${apiBase}/torrents/replicate`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(resolvedSecret ? { "X-Admin-Secret": resolvedSecret } : {})
+  try {
+    const payload = await fetchJsonWithTimeout(
+      `${apiBase}/torrents/replicate`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(resolvedSecret ? { "X-Admin-Secret": resolvedSecret } : {})
+        },
+        body: JSON.stringify({
+          magnetURI: directMagnetURI,
+          title: reel.title || "Bobina Sin Título",
+          role: "REEL",
+          creatorWallet: reel.creatorWallet || "",
+          pricePerChunkXno: Number(reel.pricePerChunkXno) || 0.0000000001,
+          exactTotalXno: Number(reel.exactTotalXno) || 0,
+          payment: {
+            txHash,
+            payerWallet: activeSender,
+            recipientWallet: ptqviWallet,
+            amountXno: effectiveFee
+          }
+        })
       },
-      body: JSON.stringify({
-        magnetURI: directMagnetURI,
-        title: reel.title || "Bobina Sin Título",
-        role: "REEL",
-        creatorWallet: reel.creatorWallet || "",
-        pricePerChunkXno: Number(reel.pricePerChunkXno) || 0.0000000001,
-        exactTotalXno: Number(reel.exactTotalXno) || 0,
-        payment: {
-          txHash,
-          payerWallet: activeSender,
-          recipientWallet: ptqviWallet,
-          amountXno: effectiveFee
-        }
-      })
-    },
-    15000
-  );
+      15000
+    );
 
-  logPtqvi(
-    "info",
-    `✔ PTQVI aceptó la orden (${payload.status || "DOWNLOADING"} | infoHash: ${String(payload.infoHash || "").slice(0, 12)}...).`,
-    { ui: true, meta: payload }
-  );
+    logPtqvi(
+      "info",
+      `✔ PTQVI aceptó la orden (${payload.status || "DOWNLOADING"} | infoHash: ${String(payload.infoHash || "").slice(0, 12)}...).`,
+      { ui: true, meta: payload }
+    );
 
-  return {
-    ok: true,
-    txHash,
-    ptqviWallet,
-    infoHash: payload.infoHash,
-    status: payload.status || "DOWNLOADING"
-  };
+    return {
+      ok: true,
+      txHash,
+      ptqviWallet,
+      infoHash: payload.infoHash,
+      status: payload.status || "DOWNLOADING"
+    };
+  } catch (err) {
+    // Preservar el txHash confirmado en el error para permitir reintentos sin pagar doble
+    if (txHash) {
+      err.txHash = txHash;
+      err.ptqviWallet = ptqviWallet;
+      err.payerWallet = activeSender;
+    }
+    throw err;
+  }
 }

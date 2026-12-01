@@ -1,6 +1,6 @@
 /* ========================================================================
-   NANFLIX // 35MM — MODALES DE SALA DE PROYECCIÓN P2P Y TAQUILLA NANO (XNO)
-   ubicacion: nanflix-pwa/components/modals.js(NO BORRAR)
+   NANFLIX // 35MM — MODALES DE SALA DE PROYECCIÓN P2P Y TAQUILLA NANO (XNO / CHK)
+   ubicacion: nanflix-pwa/components/modals.js (NO BORRAR)
    ======================================================================== */
 
 export function renderModals() {
@@ -16,7 +16,9 @@ export function renderModals() {
       <div class="modal-box">
         <header class="modal-header">
           <div>
-            <div class="ticket-kicker text-burn">SALA PRINCIPAL // PROYECCIÓN P2P EN CURSO</div>
+            <div class="ticket-kicker text-burn" id="screeningModeKicker">
+              SALA PRINCIPAL // PROYECCIÓN P2P EN CURSO (1 CHK = 0.0000000001 Ӿ)
+            </div>
             <h2 id="playerTitle" class="modal-title">TÍTULO</h2>
           </div>
           <button
@@ -47,7 +49,7 @@ export function renderModals() {
         <div class="player-telemetry">
           <div class="telemetry-stats">
             <div>
-              ESPECTADORES EN SALA: <strong id="playerAudience">1</strong> // PROYECCIONISTAS BEP-10:
+              ESPECTADORES EN SALA: <strong id="playerAudience">1</strong> // NODOS BEP-10 VERIFICADOS:
               <strong id="playerProjectionists">0</strong>
             </div>
             <div>
@@ -59,37 +61,44 @@ export function renderModals() {
 
           <div class="xno-ticket xno-ticket--salmon">
             <div class="xno-ticket__body">
-              <span class="ticket-kicker">TALÓN CORTADO EN ESTA FUNCIÓN</span>
-              <strong class="ticket-amount" id="sessionSpentText" aria-live="polite">0.0000 Ӿ</strong>
+              <span class="ticket-kicker" id="escrowStatusKicker">
+                PRE-AUTORIZADO EN TAQUILLA (PAGO AUTO AL 100%)
+              </span>
+              <strong class="ticket-amount" id="sessionSpentText" aria-live="polite">
+                0 CHK (0.0000 Ӿ)
+              </strong>
             </div>
-            <div class="xno-ticket__stub" aria-hidden="true"><span>EN VIVO</span><span>CHK</span></div>
+            <div class="xno-ticket__stub xno-ticket__stub--chk" aria-hidden="true">
+              <span id="settlementBadgeStub">ESCROW</span>
+              <span>CHK</span>
+            </div>
           </div>
         </div>
 
         <div class="split-grid">
           <div class="xno-ticket ticket-full">
             <div class="xno-ticket__body ticket-body-full">
-              <span class="ticket-kicker">DIRECTORES Y AUTORES (60%)</span>
-              <strong id="splitCreators">0.0000 Ӿ</strong>
+              <span class="ticket-kicker" id="splitCreatorsLabel">CREADORES Y AUTORES (50%)</span>
+              <strong id="splitCreators">0 CHK (0.0000 Ӿ)</strong>
             </div>
           </div>
           <div class="xno-ticket xno-ticket--gold ticket-full">
             <div class="xno-ticket__body ticket-body-full">
-              <span class="ticket-kicker">PROYECCIONISTAS CABINA (30%)</span>
-              <strong id="splitBooth">0.0000 Ӿ</strong>
+              <span class="ticket-kicker" id="splitBoothLabel">NODOS P2P APORTANTES (40%)</span>
+              <strong id="splitBooth">0 CHK (0.0000 Ӿ)</strong>
             </div>
           </div>
           <div class="xno-ticket xno-ticket--salmon ticket-full">
             <div class="xno-ticket__body ticket-body-full">
-              <span class="ticket-kicker">MANTENIMIENTO TEATRO (10%)</span>
-              <strong id="splitTheater">0.0000 Ӿ</strong>
+              <span class="ticket-kicker" id="splitTheaterLabel">TEATRO, VITRINAS Y PÁGINA (10%)</span>
+              <strong id="splitTheater">0 CHK (0.0000 Ӿ)</strong>
             </div>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- MODAL 2: TAQUILLA & MONEDERO NANO (XNO) ON-CHAIN -->
+    <!-- MODAL 2: TAQUILLA & MONEDERO NANO (XNO / CHK) ON-CHAIN -->
     <div
       class="modal-backdrop"
       id="taquillaModal"
@@ -99,7 +108,7 @@ export function renderModals() {
       aria-hidden="true">
       <div class="modal-box modal-box--narrow">
         <header class="modal-header">
-          <h2 id="taquillaTitle" class="modal-title">TAQUILLA DE CINE // MONEDERO NANO (XNO)</h2>
+          <h2 id="taquillaTitle" class="modal-title">TAQUILLA DE CINE // MONEDERO NANO (XNO / CHK)</h2>
           <button
             type="button"
             class="stamp-btn tv-focusable"
@@ -112,12 +121,15 @@ export function renderModals() {
         <div class="xno-ticket xno-ticket--gold ticket-full ticket-balance-hero">
           <div class="xno-ticket__body ticket-body-full">
             <span class="ticket-kicker">SALDO CONFIRMADO EN RED NANO (0 COMISIONES)</span>
-            <strong class="ticket-amount--xl" id="modalBalance" aria-live="polite">0.0000 Ӿ</strong>
+            <strong class="ticket-amount--xl" id="modalBalance" aria-live="polite">0 CHK (0.0000 Ӿ)</strong>
             <span class="ticket-kicker" id="modalWalletAddressLabel">
-              DIRECCIÓN: SIN CREDENCIAL ACTIVA // RED REAL XNO
+              DIRECCIÓN: SIN CREDENCIAL ACTIVA // 1 CHK = 0.0000000001 Ӿ
             </span>
           </div>
-          <div class="xno-ticket__stub" aria-hidden="true"><span>ADMIT</span><span>ALL</span></div>
+          <div class="xno-ticket__stub xno-ticket__stub--chk" aria-hidden="true">
+            <span>CHK</span>
+            <span>XNO</span>
+          </div>
         </div>
 
         <div class="topup-label">
@@ -172,6 +184,58 @@ export function renderModals() {
             [↻] VERIFICAR DEPÓSITOS RPC
           </button>
         </div>
+
+        <!-- CONFIGURACIÓN DE NODO RPC NANO (rpc.nano.to / NODO PROPIO + API KEY) -->
+        <details class="panel-box" style="margin-bottom: 14px; padding: 10px 12px;">
+          <summary class="ticket-kicker text-burn tv-focusable" style="cursor: pointer;">
+            ⚙ CONFIGURAR NODO API RPC NANO (RPC.NANO.TO / PERSONALIZADO)
+          </summary>
+
+          <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;">
+            <div>
+              <label class="ticket-kicker" for="customRpcPresetSelect">NODO PREDEFINIDO:</label>
+              <select id="customRpcPresetSelect" class="film-select tv-focusable">
+                <option value="https://rpc.nano.to">Nano.to RPC (https://rpc.nano.to)</option>
+                <option value="https://rainstorm.city/api">Rainstorm City (https://rainstorm.city/api)</option>
+                <option value="https://mynano.ninja/api/node">MyNano Ninja (https://mynano.ninja/api/node)</option>
+                <option value="http://127.0.0.1:7076">Nodo Local (http://127.0.0.1:7076)</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="ticket-kicker" for="customRpcUrlInput">ENDPOINT RPC URL:</label>
+              <input
+                type="url"
+                id="customRpcUrlInput"
+                class="film-input tv-focusable"
+                placeholder="https://rpc.nano.to"
+                autocomplete="off" />
+            </div>
+
+            <div>
+              <label class="ticket-kicker" for="customRpcApiKeyInput">API KEY / TOKEN (OPCIONAL PARA RPC.NANO.TO):</label>
+              <input
+                type="password"
+                id="customRpcApiKeyInput"
+                class="film-input tv-focusable"
+                placeholder="Pega tu API Key de nano.to si dispones de una..."
+                autocomplete="off" />
+            </div>
+
+            <div class="panel-actions">
+              <button
+                type="button"
+                class="stamp-btn stamp-btn--primary tv-focusable"
+                id="saveCustomRpcBtn">
+                [✓] GUARDAR Y PROBAR RPC
+              </button>
+            </div>
+
+            <div class="ticket-kicker" id="customRpcStatusText" aria-live="polite">
+              RPC ACTIVO: https://rpc.nano.to
+            </div>
+          </div>
+        </details>
 
         <div class="ledger-heading">LIBRO MAYOR DE TAQUILLA (MOVIMIENTOS VERIFICADOS):</div>
         <div class="ledger-list" id="ledgerList" aria-live="polite"></div>

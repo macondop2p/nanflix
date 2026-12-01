@@ -11,6 +11,7 @@ const SESSION_SECRETS_KEY = "nanflix_admin_session_secrets_v1";
 const NANO_ADDR_STORAGE_KEY = "nanflix_admin_nano_addr";
 const NANO_SEED_SESSION_KEY = "nanflix_admin_nano_seed";
 const NANO_KEYTYPE_SESSION_KEY = "nanflix_admin_nano_keytype";
+const DEFAULT_CORS_RPC_URL = "https://rpc.nano.to";
 const LOG_TAG = "[NANFLIX ADMIN // SETTINGS]";
 
 const DEFAULT_FALLBACK_TRACKERS = Object.freeze([
@@ -41,7 +42,12 @@ function getSessionSecretField(field) {
 }
 
 function getDefaultRuntimeSettings() {
-  const defaultRpc = ADMIN_CONFIG.dedicatedNode?.nanoRpcUrl || "http://127.0.0.1:7076";
+  const configuredRpc = String(ADMIN_CONFIG.dedicatedNode?.nanoRpcUrl || "").trim();
+  const defaultRpc =
+    configuredRpc && !configuredRpc.includes("127.0.0.1:7076")
+      ? configuredRpc
+      : DEFAULT_CORS_RPC_URL;
+
   return {
     theaterWallet:
       localStorage.getItem(NANO_ADDR_STORAGE_KEY) ||
@@ -84,6 +90,14 @@ let runtimeSettings = loadRuntimeSettings();
 export function getRuntimeSettings() {
   return {
     ...runtimeSettings,
+    nanoRpcUrl:
+      $("nanoRpcUrlInput")?.value.trim() ||
+      runtimeSettings.nanoRpcUrl ||
+      DEFAULT_CORS_RPC_URL,
+    sheetsEndpoint:
+      $("sheetsEndpointInput")?.value.trim() ||
+      runtimeSettings.sheetsEndpoint ||
+      "",
     nanoToApiKey:
       $("nanoToApiKeyInput")?.value.trim() ||
       getSessionSecretField("nanoToApiKey") ||
@@ -155,12 +169,18 @@ export function hydrateSettingsForm() {
 
   setVal("theaterWalletInput", runtimeSettings.theaterWallet);
   setVal("pricePerChunkInput", runtimeSettings.pricePerChunkXno);
-  setVal("nanoRpcPresetSelect", runtimeSettings.nanoRpcPreset || runtimeSettings.nanoRpcUrl);
   setVal("nanoRpcUrlInput", runtimeSettings.nanoRpcUrl);
   setVal("nanoToApiKeyInput", runtimeSettings.nanoToApiKey);
   setVal("dedicatedTrackerInput", runtimeSettings.dedicatedTracker);
   setVal("dedicatedSeederApiInput", runtimeSettings.dedicatedSeederApi);
   setVal("sheetsEndpointInput", runtimeSettings.sheetsEndpoint);
+
+  const presetEl = $("nanoRpcPresetSelect");
+  if (presetEl) {
+    const candidate = runtimeSettings.nanoRpcPreset || runtimeSettings.nanoRpcUrl;
+    const matchesOption = [...presetEl.options].some(opt => opt.value === candidate);
+    presetEl.value = matchesOption ? candidate : "custom";
+  }
 
   try {
     const rawSecrets = sessionStorage.getItem(SESSION_SECRETS_KEY);
@@ -214,10 +234,26 @@ export function clearSessionSecrets() {
 
   runtimeSettings.nanoToApiKey = "";
 
-  ["adminPrivateKeyInput", "adminPassphraseInput", "adminApiSecretInput", "nanoToApiKeyInput", "adminNanoSecretInput"]
-    .forEach(id => {
-      if ($(id)) $(id).value = "";
-    });
+  [
+    "adminPrivateKeyInput",
+    "adminPassphraseInput",
+    "adminApiSecretInput",
+    "nanoToApiKeyInput",
+    "adminNanoSecretInput"
+  ].forEach(id => {
+    if ($(id)) $(id).value = "";
+  });
+
+  if ($("adminActiveWalletPill")) {
+    $("adminActiveWalletPill").textContent = "Wallet: Sin desbloquear";
+    $("adminActiveWalletPill").classList.remove("pill-ok");
+  }
+  if ($("adminNanoBalanceDisplay")) {
+    $("adminNanoBalanceDisplay").textContent = "Balance: —";
+  }
+
+  // Notifica a admin-wallet.js para purgar también la clave privada en RAM
+  window.dispatchEvent(new CustomEvent("nanflix:secrets-cleared"));
 
   updateTopbarHealthPills();
   logSettings("warn", "Credenciales PGP, secreto API, API Key nano.to y semilla Nano eliminados de RAM.");
@@ -236,7 +272,7 @@ export function saveNetworkSettingsFromForm() {
 
   const parsedRate = Number($("pricePerChunkInput")?.value);
   const pricePerChunkXno = Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : XNO_PER_CHK;
-  const nanoRpcUrl = $("nanoRpcUrlInput")?.value.trim() || "http://127.0.0.1:7076";
+  const nanoRpcUrl = $("nanoRpcUrlInput")?.value.trim() || DEFAULT_CORS_RPC_URL;
   const nanoRpcPreset = $("nanoRpcPresetSelect")?.value || nanoRpcUrl;
   const nanoToApiKey = $("nanoToApiKeyInput")?.value.trim() || "";
 
@@ -252,7 +288,7 @@ export function saveNetworkSettingsFromForm() {
   };
 
   try {
-    // Guardar parámetros no sensibles en localStorage (excluyendo nanoToApiKey si no se marca recordar)
+    // Guardar parámetros no sensibles en localStorage (excluyendo nanoToApiKey)
     const persistable = { ...runtimeSettings, nanoToApiKey: "" };
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(persistable));
 
@@ -275,7 +311,9 @@ export function saveNetworkSettingsFromForm() {
     hasNanoToKey: Boolean(nanoToApiKey),
     chkPerChunk
   });
-  logAdmin(`✔ Parámetros guardados (Tarifa: ${chkPerChunk} CHK = ${runtimeSettings.pricePerChunkXno} XNO/chunk | RPC: ${nanoRpcUrl}).`);
+  logAdmin(
+    `✔ Parámetros guardados (Tarifa: ${chkPerChunk} CHK = ${runtimeSettings.pricePerChunkXno} XNO/chunk | RPC: ${nanoRpcUrl}).`
+  );
   return true;
 }
 

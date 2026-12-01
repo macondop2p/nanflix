@@ -1,15 +1,20 @@
+/* ========================================================================
+   NANFLIX // 35MM — COMPONENTE MODAL: EDITOR DE BOBINAS Y CONVERSOR fMP4
+   ubicacion: nanflix-admin/components/modal-reel-editor.js
+   ======================================================================== */
+
 export function renderReelEditorModal() {
   return /* html */ `
-    <dialog id="reelEditorModal" class="admin-modal">
+    <dialog id="reelEditorModal" class="admin-modal" aria-labelledby="reelModalTitle">
       <form id="reelEditorForm" method="dialog" class="modal-card">
         <div class="card-header">
           <h2 id="reelModalTitle">NUEVA BOBINA 35MM</h2>
-          <button type="button" id="closeReelModalBtn" class="btn-icon" aria-label="Cerrar">✕</button>
+          <button type="button" id="closeReelModalBtn" class="btn-icon" aria-label="Cerrar modal">✕</button>
         </div>
 
         <input type="hidden" id="reelIndexInput" value="-1" />
 
-        <!-- PASO DE PREPARACIÓN DE ROLLO (CONVERSOR MP4 -> fMP4 + SIEMBRA + CÁLCULO CHUNKS/XNO/CHK) -->
+        <!-- PASO 1: PREPARACIÓN DE ROLLO (CONVERSOR MP4 -> fMP4 + SIEMBRA + CÁLCULO CHUNKS/XNO/CHK) -->
         <section class="fmp4-studio-box" aria-label="Conversor de rollo fMP4">
           <div class="fmp4-studio-header">
             <span>🎞️ PREPARACIÓN DE ROLLO (CONVERSOR fMP4 &amp; SIEMBRA P2P)</span>
@@ -47,21 +52,40 @@ export function renderReelEditorModal() {
               <strong id="outReelPriceChk">0 CHK</strong>
             </div>
             <div class="metric-item metric-item--wide">
-              <small>ENLACE MAGNÉTICO GENERADO (SEMBRANDO)</small>
-              <code id="outReelMagnet">magnet:?xt=urn:btih:...</code>
+              <small>ENLACE MAGNÉTICO GENERADO (SEMBRANDO EN CABINA)</small>
+              <div class="input-with-action">
+                <code id="outReelMagnet">magnet:?xt=urn:btih:...</code>
+                <button
+                  type="button"
+                  id="copyOutReelMagnetBtn"
+                  class="btn btn-secondary"
+                  title="Copiar enlace magnético"
+                  aria-label="Copiar enlace magnético">
+                  📋
+                </button>
+              </div>
             </div>
           </div>
         </section>
 
-        <!-- METADATOS DE CARTELERA -->
+        <!-- PASO 2: METADATOS DE CARTELERA -->
         <div class="form-row-3">
           <label>
             TÍTULO DE LA OBRA *
-            <input type="text" id="reelTitleInput" required placeholder="Ej. LA ÚLTIMA BOBINA DE MEDIANOCHE" />
+            <input
+              type="text"
+              id="reelTitleInput"
+              required
+              autocomplete="off"
+              placeholder="Ej. LA ÚLTIMA BOBINA DE MEDIANOCHE" />
           </label>
           <label>
             CÓDIGO DE ROLLO
-            <input type="text" id="reelFrameInput" placeholder="ROLLO 01A // 35MM" />
+            <input
+              type="text"
+              id="reelFrameInput"
+              autocomplete="off"
+              placeholder="ROLLO 01A // 35MM" />
           </label>
           <label>
             TIPO / GÉNERO
@@ -82,6 +106,10 @@ export function renderReelEditorModal() {
               type="text"
               id="reelMagnetInput"
               required
+              spellcheck="false"
+              autocomplete="off"
+              pattern="^magnet:\?xt=urn:btih:[a-zA-Z0-9]{32,40}.*$"
+              title="Debe comenzar con magnet:?xt=urn:btih:..."
               placeholder="magnet:?xt=urn:btih:..." />
             <button type="button" id="inspectMagnetChunksBtn" class="btn btn-secondary">
               🔍 CALCULAR CHUNKS Y PRECIO
@@ -103,6 +131,10 @@ export function renderReelEditorModal() {
             <input
               type="text"
               id="reelCreatorWalletInput"
+              spellcheck="false"
+              autocomplete="off"
+              pattern="^(nano|xrb)_[13][13456789abcdefghijkmnopqrstuwxyz]{59}$"
+              title="Dirección Nano válida de 65 caracteres (nano_1... o nano_3...)"
               placeholder="nano_1... o nano_3..." />
           </label>
 
@@ -111,7 +143,7 @@ export function renderReelEditorModal() {
             <input
               type="number"
               id="reelRatePerMinInput"
-              step="0.0001"
+              step="any"
               min="0"
               value="0.0120" />
           </label>
@@ -120,7 +152,7 @@ export function renderReelEditorModal() {
         <div class="form-row-3">
           <label>
             AÑO
-            <input type="text" id="reelYearInput" value="2026" />
+            <input type="text" id="reelYearInput" inputmode="numeric" maxlength="9" value="2026" />
           </label>
           <label>
             DURACIÓN
@@ -137,9 +169,12 @@ export function renderReelEditorModal() {
           <textarea id="reelSynopsisInput" rows="2" placeholder="Sinopsis breve para la cartelera..."></textarea>
         </label>
 
+        <!-- ESTADO DE PAGO XNO Y REPLICACIÓN DIRECTA HACIA PTQVI -->
+        <div id="reelPtqviDispatchStatus" class="fmp4-dispatch-status" role="status" aria-live="polite" hidden></div>
+
         <div class="modal-footer">
           <button type="button" id="cancelReelModalBtn" class="btn btn-secondary">CANCELAR</button>
-          <button type="submit" class="btn btn-primary">💾 GUARDAR BOBINA EN CATÁLOGO</button>
+          <button type="submit" id="saveReelSubmitBtn" class="btn btn-primary">💾 GUARDAR BOBINA EN CATÁLOGO</button>
         </div>
       </form>
     </dialog>

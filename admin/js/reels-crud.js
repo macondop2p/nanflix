@@ -48,6 +48,20 @@ function resolveActivePtqviApi(fallbackUrl = "") {
   return raw.replace(/\/+$/, "");
 }
 
+function setModalPtqviStatus(text = "", type = "info") {
+  const box = $("reelPtqviDispatchStatus");
+  if (!box) return;
+  if (!text) {
+    box.hidden = true;
+    box.textContent = "";
+    box.className = "fmp4-dispatch-status";
+    return;
+  }
+  box.hidden = false;
+  box.textContent = text;
+  box.className = `fmp4-dispatch-status status-${type}`;
+}
+
 export function getCatalogArrayFromEditor() {
   const raw = $("catalogJsonEditor")?.value || "[]";
   const parsed = JSON.parse(raw);
@@ -120,7 +134,10 @@ export function renderReelsVisualList(itemsOverride = null) {
       const chkPerMin = Number(item.chkPerMin) > 0
         ? Number(item.chkPerMin)
         : xnoToChk(item.ratePerMin || 0);
-      const visibleRate = Number(item.ratePerMin || 0).toFixed(4);
+      const rawRate = Number(item.ratePerMin || 0);
+      const visibleRate = rawRate > 0 && rawRate < 0.0001
+        ? rawRate.toFixed(6)
+        : rawRate.toFixed(4);
       const exactTotal = Number(item.exactTotalXno || 0);
       const licenseLabel =
         item.licenseMode === "COMMUNITY_FREE" ? "LIBRE 90/10" : "EXCLUSIVO 60/30/10";
@@ -161,6 +178,9 @@ export function openReelModal(index = -1) {
   const isEdit = index >= 0;
   $("reelModalTitle").textContent = isEdit ? `EDITAR BOBINA #${index + 1}` : "NUEVA BOBINA 35MM";
   $("reelIndexInput").value = String(index);
+
+  modal.dataset.pendingPtqviTxHash = "";
+  setModalPtqviStatus("");
 
   if (isEdit) {
     const list = getCatalogArrayFromEditor();
@@ -224,7 +244,7 @@ export async function handleInspectModalMagnet() {
     });
 
     $("reelChunksInput").value = pricing.totalChunks16KB;
-    $("reelRatePerMinInput").value = pricing.visibleRatePerMinXno.toFixed(4);
+    $("reelRatePerMinInput").value = pricing.visibleRatePerMinXno;
     $("reelEditorModal").dataset.cachedTotalBytes = String(meta.totalBytes);
     $("reelEditorModal").dataset.cachedInfoHash = String(meta.infoHash || "");
 
@@ -296,7 +316,7 @@ export async function handleSaveReelForm(e, fmp4Metrics = null) {
   e?.preventDefault?.();
   const settings = getRuntimeSettings();
   const modal = $("reelEditorModal");
-  const submitBtn = modal?.querySelector('button[type="submit"]');
+  const submitBtn = $("saveReelSubmitBtn") || modal?.querySelector('button[type="submit"]');
   const index = Number($("reelIndexInput").value);
   const title = $("reelTitleInput").value.trim();
   const magnetURI = $("reelMagnetInput").value.trim();
@@ -371,9 +391,12 @@ export async function handleSaveReelForm(e, fmp4Metrics = null) {
 
   if (index >= 0) {
     list[index] = updatedReel;
+    $("reelIndexInput").value = String(index);
     logAdmin(`Bobina #${index + 1} ("${updatedReel.title}") actualizada (${formatChk(updatedReel.totalChk)}).`);
   } else {
     list.push(updatedReel);
+    // Actualizar índice a modo edición por si hay que reintentar notificación PTQVI
+    $("reelIndexInput").value = String(list.length - 1);
     logAdmin(`Nueva bobina "${updatedReel.title}" agregada a la cartelera (${formatChk(updatedReel.totalChk)}).`);
   }
 
@@ -384,7 +407,9 @@ export async function handleSaveReelForm(e, fmp4Metrics = null) {
     submitBtn.disabled = true;
     submitBtn.textContent = "⏳ PAGANDO Y NOTIFICANDO A PTQVI...";
   }
+  setModalPtqviStatus("⏳ Liquidando almacenamiento en XNO y ordenando descarga directa a PTQVI...", "info");
 
+  let dispatchedOk = false;
   try {
     const adminNanoSeed = sessionStorage.getItem("nanflix_admin_nano_seed") || "";
     const adminNanoAddress =
@@ -396,6 +421,7 @@ export async function handleSaveReelForm(e, fmp4Metrics = null) {
       Number.isFinite(parsedFee) && parsedFee >= 0
         ? parsedFee
         : DEFAULT_PTQVI_REPLICATION_FEE_XNO;
+    const existingTxHash = modal?.dataset.pendingPtqviTxHash || "";
 
     const dispatch = await payAndNotifyPtqviReplication({
       reel: updatedReel,
@@ -403,8 +429,17 @@ export async function handleSaveReelForm(e, fmp4Metrics = null) {
       adminNanoAddress,
       replicationFeeXno,
       adminSecret,
+      existingTxHash,
       requireOnChainPayment: replicationFeeXno > 0
     });
+
+    if (modal) modal.dataset.pendingPtqviTxHash = "";
+    dispatchedOk = true;
+
+    setModalPtqviStatus(
+      `✔ PTQVI notificado (${dispatch.txHash ? `TX: ${dispatch.txHash.slice(0, 12)}...` : "OK"}). Descarga P2P iniciada.`,
+      "ok"
+    );
 
     logAdmin(
       `📡 PTQVI notificado (${dispatch.txHash ? `TX: ${dispatch.txHash.slice(0, 12)}...` : "AUTORIZADO"}). Descarga directa Admin → PTQVI en curso...`
@@ -415,18 +450,34 @@ export async function handleSaveReelForm(e, fmp4Metrics = null) {
       settings.dedicatedSeederApi
     );
   } catch (ptqviErr) {
+    if (ptqviErr?.txHash && modal) {
+      modal.dataset.pendingPtqviTxHash = ptqviErr.txHash;
+      setModalPtqviStatus(
+        `⚠ Pago XNO confirmado (TX: ${ptqviErr.txHash.slice(0, 12)}...), pero PTQVI no respondió: ${ptqviErr.message}. Pulsa GUARDAR para reintentar sin volver a pagar.`,
+        "warn"
+      );
+    } else {
+      setModalPtqviStatus(
+        `⚠ Bobina guardada en cartelera, pero PTQVI no inició descarga: ${ptqviErr.message}`,
+        "warn"
+      );
+    }
     logAdmin(
       `⚠ Bobina guardada en cartelera, pero PTQVI no pudo iniciar la descarga directa: ${ptqviErr.message}`
     );
   } finally {
     if (submitBtn) {
       submitBtn.disabled = false;
-      submitBtn.textContent = "💾 GUARDAR BOBINA EN CATÁLOGO";
+      submitBtn.textContent = dispatchedOk
+        ? "💾 GUARDAR BOBINA EN CATÁLOGO"
+        : "🔄 REINTENTAR ENVÍO A PTQVI";
     }
-    modal?.close();
+    if (dispatchedOk) {
+      modal?.close();
+    }
   }
 
-  return true;
+  return dispatchedOk;
 }
 
 export function handleReelCardAction(e) {

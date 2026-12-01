@@ -8,6 +8,7 @@ import { getRuntimeSettings } from "./settings-store.js";
 
 const SESSION_SEED_KEY = "nanflix_admin_nano_seed";
 const SESSION_KEYTYPE_KEY = "nanflix_admin_nano_keytype"; // "seed" | "privateKey"
+const SESSION_INDEX_KEY = "nanflix_admin_nano_index";
 const LOCAL_ADDR_KEY = "nanflix_admin_nano_addr";
 
 const FALLBACK_RPC_ENDPOINTS = Object.freeze([
@@ -15,6 +16,9 @@ const FALLBACK_RPC_ENDPOINTS = Object.freeze([
   "https://nano.app/api/rpc",
   "https://nodes.nanolify.com/0"
 ]);
+
+const LOGICAL_RPC_ERROR_REGEX =
+  /^(Account not found|Insufficient balance|Fork|Old block|Gap previous block|Invalid signature|Invalid work|Block is invalid|Bad account number)/i;
 
 const HEX_64_REGEX = /^[0-9a-fA-F]{64}$/;
 const HEX_128_REGEX = /^[0-9a-fA-F]{128}$/;
@@ -41,6 +45,11 @@ function shortAddr(addr) {
 
 function normalizeNanoAddress(addr) {
   return String(addr || "").trim().toLowerCase().replace(/^xrb_/, "nano_");
+}
+
+function normalizeAccountIndex(idx) {
+  const parsed = Number.parseInt(String(idx ?? "0"), 10);
+  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 1000 ? parsed : 0;
 }
 
 function isStrictAdminNanoAddress(addr) {
@@ -123,6 +132,8 @@ export function deriveAdminNanoAccount(seedOrMnemonic, accountIndex = 0, { keyTy
     throw new Error("Semilla, clave privada o frase mnemónica vacía.");
   }
 
+  const safeIndex = normalizeAccountIndex(accountIndex);
+
   // Caso especial: llave privada Ed25519 directa de 64 caracteres hex
   if (keyType === "privateKey") {
     if (!HEX_64_REGEX.test(input)) {
@@ -133,13 +144,13 @@ export function deriveAdminNanoAccount(seedOrMnemonic, accountIndex = 0, { keyTy
       const publicKey = nanoLib.derivePublicKey(privateKey);
       const address = normalizeNanoAddress(nanoLib.deriveAddress(publicKey, { useNanoPrefix: true }));
       logWallet("debug", `Cuenta derivada vía Clave Privada directa: ${shortAddr(address)}`);
-      return { seed: privateKey, keyType: "privateKey", privateKey, publicKey, address };
+      return { seed: privateKey, keyType: "privateKey", accountIndex: 0, privateKey, publicKey, address };
     }
     if (nanoLib.tools?.publicKey && nanoLib.tools?.address) {
       const publicKey = nanoLib.tools.publicKey(privateKey);
       const address = normalizeNanoAddress(nanoLib.tools.address(publicKey));
       logWallet("debug", `Cuenta derivada vía Clave Privada directa (tools): ${shortAddr(address)}`);
-      return { seed: privateKey, keyType: "privateKey", privateKey, publicKey, address };
+      return { seed: privateKey, keyType: "privateKey", accountIndex: 0, privateKey, publicKey, address };
     }
     throw new Error("La librería Nano cargada no soporta derivación desde clave privada directa.");
   }
@@ -148,14 +159,15 @@ export function deriveAdminNanoAccount(seedOrMnemonic, accountIndex = 0, { keyTy
   if (nanoLib.wallet) {
     if (input.includes(" ") && typeof nanoLib.wallet.fromMnemonic === "function") {
       const restored = nanoLib.wallet.fromMnemonic(input.toLowerCase());
-      const acc = accountIndex === 0
+      const acc = safeIndex === 0
         ? restored.accounts[0]
-        : nanoLib.wallet.accounts(restored.seed, accountIndex, accountIndex)[0];
+        : nanoLib.wallet.accounts(restored.seed, safeIndex, safeIndex)[0];
       const address = normalizeNanoAddress(acc.address);
-      logWallet("debug", `Cuenta derivada vía BIP39 Mnemónico (idx ${accountIndex}): ${shortAddr(address)}`);
+      logWallet("debug", `Cuenta derivada vía BIP39 Mnemónico (idx ${safeIndex}): ${shortAddr(address)}`);
       return {
         seed: restored.seed.toUpperCase(),
         keyType: "seed",
+        accountIndex: safeIndex,
         privateKey: acc.privateKey,
         publicKey: acc.publicKey,
         address
@@ -164,12 +176,13 @@ export function deriveAdminNanoAccount(seedOrMnemonic, accountIndex = 0, { keyTy
 
     if (HEX_128_REGEX.test(input)) {
       const seed128 = input.toUpperCase();
-      const [acc] = nanoLib.wallet.accounts(seed128, accountIndex, accountIndex);
+      const [acc] = nanoLib.wallet.accounts(seed128, safeIndex, safeIndex);
       const address = normalizeNanoAddress(acc.address);
-      logWallet("debug", `Cuenta derivada vía BIP39 Seed 128-hex (idx ${accountIndex}): ${shortAddr(address)}`);
+      logWallet("debug", `Cuenta derivada vía BIP39 Seed 128-hex (idx ${safeIndex}): ${shortAddr(address)}`);
       return {
         seed: seed128,
         keyType: "seed",
+        accountIndex: safeIndex,
         privateKey: acc.privateKey,
         publicKey: acc.publicKey,
         address
@@ -179,13 +192,14 @@ export function deriveAdminNanoAccount(seedOrMnemonic, accountIndex = 0, { keyTy
     if (HEX_64_REGEX.test(input)) {
       const seed64 = input.toUpperCase();
       const acc = typeof nanoLib.wallet.legacyAccounts === "function"
-        ? nanoLib.wallet.legacyAccounts(seed64, accountIndex, accountIndex)[0]
+        ? nanoLib.wallet.legacyAccounts(seed64, safeIndex, safeIndex)[0]
         : nanoLib.wallet.fromLegacySeed(seed64).accounts[0];
       const address = normalizeNanoAddress(acc.address);
-      logWallet("debug", `Cuenta derivada vía Legacy Seed 64-hex (idx ${accountIndex}): ${shortAddr(address)}`);
+      logWallet("debug", `Cuenta derivada vía Legacy Seed 64-hex (idx ${safeIndex}): ${shortAddr(address)}`);
       return {
         seed: seed64,
         keyType: "seed",
+        accountIndex: safeIndex,
         privateKey: acc.privateKey,
         publicKey: acc.publicKey,
         address
@@ -196,11 +210,11 @@ export function deriveAdminNanoAccount(seedOrMnemonic, accountIndex = 0, { keyTy
   // Soporte para nanocurrency standalone (window.nanocurrency)
   if (HEX_64_REGEX.test(input) && typeof nanoLib.deriveSecretKey === "function") {
     const seed64 = input.toUpperCase();
-    const privateKey = nanoLib.deriveSecretKey(seed64, accountIndex);
+    const privateKey = nanoLib.deriveSecretKey(seed64, safeIndex);
     const publicKey = nanoLib.derivePublicKey(privateKey);
     const address = normalizeNanoAddress(nanoLib.deriveAddress(publicKey, { useNanoPrefix: true }));
-    logWallet("debug", `Cuenta derivada vía nanocurrency standalone (idx ${accountIndex}): ${shortAddr(address)}`);
-    return { seed: seed64, keyType: "seed", privateKey, publicKey, address };
+    logWallet("debug", `Cuenta derivada vía nanocurrency standalone (idx ${safeIndex}): ${shortAddr(address)}`);
+    return { seed: seed64, keyType: "seed", accountIndex: safeIndex, privateKey, publicKey, address };
   }
 
   logWallet("warn", "Formato de credencial rechazado (no coincide con 64-hex, 128-hex ni 24 palabras).");
@@ -212,11 +226,13 @@ export function deriveAdminNanoAccount(seedOrMnemonic, accountIndex = 0, { keyTy
  * y su dirección derivada en localStorage.
  */
 export function unlockAdminNanoWalletInSession(seedOrMnemonic, accountIndex = 0, options = {}) {
-  const keyType = options.keyType || sessionStorage.getItem(SESSION_KEYTYPE_KEY) || "seed";
-  const derived = deriveAdminNanoAccount(seedOrMnemonic, accountIndex, { keyType });
+  const keyType = options.keyType === "privateKey" ? "privateKey" : "seed";
+  const safeIndex = normalizeAccountIndex(accountIndex);
+  const derived = deriveAdminNanoAccount(seedOrMnemonic, safeIndex, { keyType });
 
   sessionStorage.setItem(SESSION_SEED_KEY, derived.seed);
   sessionStorage.setItem(SESSION_KEYTYPE_KEY, derived.keyType);
+  sessionStorage.setItem(SESSION_INDEX_KEY, String(derived.accountIndex));
   localStorage.setItem(LOCAL_ADDR_KEY, derived.address);
 
   // Soltar referencia de llave privada en memoria
@@ -224,16 +240,28 @@ export function unlockAdminNanoWalletInSession(seedOrMnemonic, accountIndex = 0,
 
   logWallet(
     "info",
-    `Billetera operativa Nano desbloqueada en sesión: ${shortAddr(derived.address)}`,
-    { ui: true, meta: { address: derived.address, accountIndex, keyType: derived.keyType } }
+    `Billetera operativa Nano desbloqueada en sesión: ${shortAddr(derived.address)} (idx ${derived.accountIndex})`,
+    { ui: true, meta: { address: derived.address, accountIndex: derived.accountIndex, keyType: derived.keyType } }
   );
-  return { address: derived.address, publicKey: derived.publicKey };
+  return { address: derived.address, publicKey: derived.publicKey, accountIndex: derived.accountIndex };
 }
 
 export function lockAdminNanoWalletSession() {
   sessionStorage.removeItem(SESSION_SEED_KEY);
   sessionStorage.removeItem(SESSION_KEYTYPE_KEY);
+  sessionStorage.removeItem(SESSION_INDEX_KEY);
   logWallet("info", "Credencial Nano operativa eliminada de la sesión.", { ui: true });
+}
+
+export function isAdminWalletUnlocked() {
+  return Boolean(sessionStorage.getItem(SESSION_SEED_KEY));
+}
+
+// Sincronización automática cuando settings-store.js limpia los secretos en RAM
+if (typeof window !== "undefined") {
+  window.addEventListener("nanflix:secrets-cleared", () => {
+    lockAdminNanoWalletSession();
+  });
 }
 
 /* ------------------------------------------------------------------------
@@ -289,7 +317,11 @@ export async function callAdminNanoRpc(payload) {
 
       const data = await res.json();
       if (data.error && data.error !== "Account not found") {
-        throw new Error(data.error);
+        const rpcErr = new Error(data.error);
+        if (LOGICAL_RPC_ERROR_REGEX.test(data.error)) {
+          rpcErr.isLogicalRpcError = true;
+        }
+        throw rpcErr;
       }
 
       const ms = (performance.now() - t0).toFixed(0);
@@ -299,16 +331,44 @@ export async function callAdminNanoRpc(payload) {
       clearTimeout(timer);
       lastErr = err;
       logWallet("warn", `RPC [${action}] falló en ${endpoint}: ${err.message}`);
+      if (err?.isLogicalRpcError) {
+        break;
+      }
     }
   }
 
-  logWallet("error", `RPC [${action}] agotó todos los nodos disponibles (${endpoints.length}).`, { meta: lastErr });
+  logWallet("error", `RPC [${action}] agotó nodos disponibles (${endpoints.length}).`, { meta: lastErr });
   throw lastErr || new Error("Ningún nodo RPC de Nano respondió.");
 }
 
 /* ------------------------------------------------------------------------
-   4. FIRMA LOCAL Y TRANSMISIÓN DE BLOQUE SEND ON-CHAIN
+   4. FIRMA LOCAL, POW CON RESPALDO CPU Y TRANSMISIÓN DE BLOQUE SEND
    ------------------------------------------------------------------------ */
+
+async function resolveWorkForSendBlock(nanoLib, frontierHash) {
+  try {
+    const workRes = await callAdminNanoRpc({
+      action: "work_generate",
+      hash: frontierHash
+    });
+    if (workRes?.work) {
+      return workRes.work;
+    }
+  } catch (err) {
+    logWallet("warn", `RPC work_generate no disponible (${err.message}); intentando PoW local en navegador...`);
+  }
+
+  if (typeof nanoLib?.computeWork === "function") {
+    const localWork = await nanoLib.computeWork(frontierHash);
+    if (localWork) return localWork;
+  }
+  if (typeof nanoLib?.tools?.work === "function") {
+    const localWork = await nanoLib.tools.work(frontierHash);
+    if (localWork) return localWork;
+  }
+
+  throw new Error("Ni los nodos RPC ni el motor local pudieron generar el PoW para el bloque send.");
+}
 
 function signSendBlockWithLib(nanoLib, blockParams, privateKey) {
   // 1. nanocurrency-web
@@ -342,7 +402,7 @@ export function sendNanoPayment({
   fromAddress = "",
   toAddress = "",
   amountXno = 0,
-  accountIndex = 0,
+  accountIndex = null,
   keyType = ""
 } = {}) {
   const task = async () => {
@@ -355,6 +415,12 @@ export function sendNanoPayment({
 
     const activeSecret = String(seed || sessionStorage.getItem(SESSION_SEED_KEY) || "").trim();
     const activeKeyType = String(keyType || sessionStorage.getItem(SESSION_KEYTYPE_KEY) || "seed");
+    const activeIndex = normalizeAccountIndex(
+      accountIndex !== null && accountIndex !== undefined
+        ? accountIndex
+        : sessionStorage.getItem(SESSION_INDEX_KEY) || 0
+    );
+
     if (!activeSecret) {
       logWallet("warn", "Abortando envío XNO: no hay credencial Nano desbloqueada en sessionStorage.");
       throw new Error("No hay semilla/clave Nano cargada en sesión (nanflix_admin_nano_seed).");
@@ -374,7 +440,7 @@ export function sendNanoPayment({
 
     let account = null;
     try {
-      account = deriveAdminNanoAccount(activeSecret, accountIndex, { keyType: activeKeyType });
+      account = deriveAdminNanoAccount(activeSecret, activeIndex, { keyType: activeKeyType });
       const sender = normalizeNanoAddress(fromAddress || account.address);
 
       if (sender !== account.address) {
@@ -384,7 +450,7 @@ export function sendNanoPayment({
       }
 
       logWallet("info", `Preparando bloque SEND: ${amountXno} XNO (${rawAmount.toString()} raw) → ${shortAddr(recipient)}`, {
-        meta: { from: sender, to: recipient, amountXno, rawAmount: rawAmount.toString() }
+        meta: { from: sender, to: recipient, amountXno, rawAmount: rawAmount.toString(), accountIndex: activeIndex }
       });
 
       const info = await callAdminNanoRpc({
@@ -404,14 +470,8 @@ export function sendNanoPayment({
         );
       }
 
-      logWallet("debug", `Solicitando PoW (work_generate) sobre frontier ${info.frontier.slice(0, 12)}...`);
-      const workRes = await callAdminNanoRpc({
-        action: "work_generate",
-        hash: info.frontier
-      });
-      if (!workRes?.work) {
-        throw new Error("El nodo RPC no pudo generar el PoW para el bloque send.");
-      }
+      logWallet("debug", `Solicitando PoW sobre frontier ${info.frontier.slice(0, 12)}...`);
+      const work = await resolveWorkForSendBlock(nanoLib, info.frontier);
 
       logWallet("debug", "Firmando bloque state/send localmente con llave Ed25519...");
       const signedBlock = signSendBlockWithLib(
@@ -423,7 +483,7 @@ export function sendNanoPayment({
           representativeAddress: info.representative || sender,
           frontier: info.frontier,
           amountRaw: rawAmount.toString(),
-          work: workRes.work
+          work
         },
         account.privateKey
       );
@@ -529,6 +589,7 @@ window.NanflixAdminWallet = Object.freeze({
   sendNanoPayment,
   unlockAdminNanoWalletInSession,
   lockAdminNanoWalletSession,
+  isAdminWalletUnlocked,
   deriveAdminNanoAccount,
   getAdminWalletBalance
 });
