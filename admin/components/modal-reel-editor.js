@@ -6,7 +6,7 @@
 export function renderReelEditorModal() {
   return /* html */ `
     <dialog id="reelEditorModal" class="admin-modal" aria-labelledby="reelModalTitle">
-      <form id="reelEditorForm" method="dialog" class="modal-card">
+      <form id="reelEditorForm" class="modal-card">
         <div class="card-header">
           <h2 id="reelModalTitle">NUEVA BOBINA 35MM</h2>
           <button type="button" id="closeReelModalBtn" class="btn-icon" aria-label="Cerrar modal">✕</button>
@@ -18,7 +18,7 @@ export function renderReelEditorModal() {
         <section class="fmp4-studio-box" aria-label="Conversor de rollo fMP4">
           <div class="fmp4-studio-header">
             <span>🎞️ PREPARACIÓN DE ROLLO (CONVERSOR fMP4 &amp; SIEMBRA P2P)</span>
-            <span id="reelFmp4StatusBadge" class="pill">SIN ARCHIVO SELECCIONADO</span>
+            <span id="reelFmp4StatusBadge" class="pill" aria-live="polite">SIN ARCHIVO SELECCIONADO</span>
           </div>
 
           <div class="fmp4-studio-controls">
@@ -103,14 +103,14 @@ export function renderReelEditorModal() {
           ENLACE MAGNÉTICO DEL VIDEO (magnetURI) *
           <div class="input-with-action">
             <input
-              type="text"
-              id="reelMagnetInput"
-              required
-              spellcheck="false"
-              autocomplete="off"
-              pattern="^magnet:\?xt=urn:btih:[a-zA-Z0-9]{32,40}.*$"
-              title="Debe comenzar con magnet:?xt=urn:btih:..."
-              placeholder="magnet:?xt=urn:btih:..." />
+  type="text"
+  id="reelMagnetInput"
+  required
+  spellcheck="false"
+  autocomplete="off"
+  pattern="\s*magnet:\?xt=urn:btih:[a-fA-F0-9]{40}[\s\S]*|\s*magnet:\?xt=urn:btih:[a-zA-Z2-7]{32}[\s\S]*"
+  title="Debe comenzar con magnet:?xt=urn:btih: seguido de un hash válido"
+  placeholder="magnet:?xt=urn:btih:..." />
             <button type="button" id="inspectMagnetChunksBtn" class="btn btn-secondary">
               🔍 CALCULAR CHUNKS Y PRECIO
             </button>
@@ -122,6 +122,7 @@ export function renderReelEditorModal() {
             MODO DE LICENCIA (REPARTO)
             <select id="reelLicenseSelect">
               <option value="COMMUNITY_EXCLUSIVE">AUTOR EXCLUSIVO (60% Autor · 30% Proy. · 10% Teatro)</option>
+              <option value="LICENSED">OBRA LICENCIADA (50% Autor · 40% Proy. · 10% Teatro)</option>
               <option value="COMMUNITY_FREE">LIBRE EN RED (0% Autor · 90% Proy. · 10% Teatro)</option>
             </select>
           </label>
@@ -133,7 +134,7 @@ export function renderReelEditorModal() {
               id="reelCreatorWalletInput"
               spellcheck="false"
               autocomplete="off"
-              pattern="^(nano|xrb)_[13][13456789abcdefghijkmnopqrstuwxyz]{59}$"
+              pattern="^\s*(nano|xrb)_[13][13456789abcdefghijkmnopqrstuwxyz]{59}\s*$"
               title="Dirección Nano válida de 65 caracteres (nano_1... o nano_3...)"
               placeholder="nano_1... o nano_3..." />
           </label>
@@ -143,6 +144,7 @@ export function renderReelEditorModal() {
             <input
               type="number"
               id="reelRatePerMinInput"
+              inputmode="decimal"
               step="any"
               min="0"
               value="0.0120" />
@@ -152,15 +154,22 @@ export function renderReelEditorModal() {
         <div class="form-row-3">
           <label>
             AÑO
-            <input type="text" id="reelYearInput" inputmode="numeric" maxlength="9" value="2026" />
+            <input
+              type="text"
+              id="reelYearInput"
+              inputmode="numeric"
+              maxlength="9"
+              pattern="^\d{4}(\s*-\s*\d{4})?$"
+              title="Año en formato AAAA (ej. 2026) o rango AAAA-AAAA"
+              value="2026" />
           </label>
           <label>
             DURACIÓN
-            <input type="text" id="reelDurationInput" value="95 MIN" />
+            <input type="text" id="reelDurationInput" autocomplete="off" value="95 MIN" />
           </label>
           <label>
             CHUNKS 16 KB DETECTADOS
-            <input type="number" id="reelChunksInput" readonly value="0" />
+            <input type="number" id="reelChunksInput" readonly tabindex="-1" value="0" />
           </label>
         </div>
 

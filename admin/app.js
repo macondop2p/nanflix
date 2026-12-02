@@ -3,7 +3,7 @@
    ubicacion: nanflix-admin/app.js(NO BORRAR)
    ======================================================================== */
 
-import { $, logAdmin } from "./js/utils.js";
+import { $, logAdmin, isValidNanoAddress } from "./js/utils.js";
 import {
   updateTopbarHealthPills,
   hydrateSettingsForm,
@@ -79,6 +79,7 @@ function logCabinet(domain, message, { level = "info", ui = true, meta = null } 
 const fmp4State = {
   selectedRawVideoFile: null,
   lastProcessedReelMetrics: null,
+  seedCommitted: false,
   isConverting: false,
   isSavingReel: false,
   durationManuallyEdited: false,
@@ -102,6 +103,7 @@ function getFmp4Elements() {
     outPriceChk: $("outReelPriceChk"),
     outMagnet: $("outReelMagnet"),
     magnetInput: $("reelMagnetInput"),
+    creatorWalletInput: $("reelCreatorWalletInput"),
     chunksInput: $("reelChunksInput"),
     ratePerMinInput: $("reelRatePerMinInput"),
     titleInput: $("reelTitleInput"),
@@ -111,6 +113,8 @@ function getFmp4Elements() {
 }
 
 function cleanupUncommittedSeed() {
+  if (fmp4State.seedCommitted) return;
+
   const prevHash = fmp4State.lastProcessedReelMetrics?.infoHash;
   const client = window.adminTorrentClient;
 
@@ -134,6 +138,7 @@ function resetReelFmp4ConverterUI({ discardUncommittedSeed = false } = {}) {
 
   fmp4State.selectedRawVideoFile = null;
   fmp4State.lastProcessedReelMetrics = null;
+  fmp4State.seedCommitted = false;
   fmp4State.durationManuallyEdited = false;
 
   const ui = getFmp4Elements();
@@ -147,6 +152,36 @@ function resetReelFmp4ConverterUI({ discardUncommittedSeed = false } = {}) {
   if (ui.resultGrid) ui.resultGrid.hidden = true;
 
   emitConsole("debug", "FMP4", "Estado del conversor fMP4 reiniciado.", { discardUncommittedSeed });
+}
+
+function sanitizeAndAutofillMagnetInput(inputEl) {
+  if (!inputEl) return;
+
+  const raw = String(inputEl.value || "");
+  const cleaned = raw
+    .replace(/^.*?(magnet:\?xt=urn:btih:)/i, "$1")
+    .replace(/[\r\n]+/g, "")
+    .trim();
+
+  if (raw !== cleaned) {
+    inputEl.value = cleaned;
+  }
+
+  // Extraer creator_wallet del magnetURI si el campo de wallet del creador está vacío
+  const walletInput = $("reelCreatorWalletInput");
+  if (walletInput && !walletInput.value.trim() && cleaned.includes("creator_wallet=")) {
+    try {
+      const queryPart = cleaned.split("?")[1] || "";
+      const params = new URLSearchParams(queryPart);
+      const walletParam = (params.get("creator_wallet") || "").trim().toLowerCase();
+      if (isValidNanoAddress(walletParam)) {
+        walletInput.value = walletParam;
+        emitConsole("debug", "CATALOG", `creatorWallet extraída automáticamente del magnetURI: ${walletParam}`);
+      }
+    } catch {
+      // Ignorar errores de parseo parcial mientras el usuario escribe
+    }
+  }
 }
 
 /* ------------------------------------------------------------------------
@@ -203,10 +238,10 @@ function bindCatalogAndModalEvents() {
     closeAndDiscardModal("tecla ESC");
   });
 
-  // Salvaguarda si el <dialog> se cierra por cualquier otra vía sin haber guardado
+  // Salvaguarda si el <dialog> se cierra externamente, sin destruir la siembra si se está guardando
   modal?.addEventListener("close", () => {
-    if (fmp4State.lastProcessedReelMetrics) {
-      resetReelFmp4ConverterUI({ discardUncommittedSeed: true });
+    if (!fmp4State.isSavingReel && fmp4State.lastProcessedReelMetrics) {
+      resetReelFmp4ConverterUI({ discardUncommittedSeed: !fmp4State.seedCommitted });
     }
   });
 
@@ -218,6 +253,17 @@ function bindCatalogAndModalEvents() {
       logCabinet("CLIPBOARD", "Magnet URI fMP4 copiado al portapapeles.");
     } catch (err) {
       logCabinet("CLIPBOARD", `No se pudo copiar el magnetURI: ${err.message}`, { level: "warn" });
+    }
+  });
+
+  $("reelMagnetInput")?.addEventListener("input", e => {
+    sanitizeAndAutofillMagnetInput(e.target);
+  });
+
+  $("reelCreatorWalletInput")?.addEventListener("input", e => {
+    const cleaned = String(e.target.value || "").replace(/\s+/g, "").toLowerCase();
+    if (e.target.value !== cleaned) {
+      e.target.value = cleaned;
     }
   });
 
@@ -233,6 +279,8 @@ function bindCatalogAndModalEvents() {
     }
 
     const ui = getFmp4Elements();
+    sanitizeAndAutofillMagnetInput(ui.magnetInput);
+
     fmp4State.isSavingReel = true;
     if (ui.saveReelBtn) ui.saveReelBtn.disabled = true;
 
@@ -243,9 +291,12 @@ function bindCatalogAndModalEvents() {
 
       const saved = await handleSaveReelForm(e, fmp4State.lastProcessedReelMetrics);
 
-      // Solo limpiar el estado fMP4 (conservando el seed en RAM para PTQVI) si guardó con éxito
-      if (saved !== false && !modal?.open) {
-        resetReelFmp4ConverterUI({ discardUncommittedSeed: false });
+      if (saved !== false) {
+        // Marcar la siembra como confirmada para que PTQVI pueda replicarla desde RAM
+        fmp4State.seedCommitted = true;
+        if (!modal?.open) {
+          resetReelFmp4ConverterUI({ discardUncommittedSeed: false });
+        }
       }
     } finally {
       fmp4State.isSavingReel = false;
@@ -254,6 +305,7 @@ function bindCatalogAndModalEvents() {
   });
 
   $("inspectMagnetChunksBtn")?.addEventListener("click", () => {
+    sanitizeAndAutofillMagnetInput($("reelMagnetInput"));
     emitConsole("info", "SWARM", "Inspección manual de magnetURI iniciada desde modal.");
     handleInspectModalMagnet();
   });
@@ -302,6 +354,7 @@ function handleRawVideoSelection(file) {
   cleanupUncommittedSeed();
   fmp4State.selectedRawVideoFile = file;
   fmp4State.lastProcessedReelMetrics = null;
+  fmp4State.seedCommitted = false;
   fmp4State.durationManuallyEdited = false;
 
   const ui = getFmp4Elements();
@@ -349,6 +402,7 @@ async function handleConvertVideoToFmp4(convertBtn) {
   }
 
   cleanupUncommittedSeed();
+  fmp4State.seedCommitted = false;
   fmp4State.isConverting = true;
   convertBtn.disabled = true;
 
@@ -600,6 +654,7 @@ function bindSettingsEvents() {
   $("clearSecretsBtn")?.addEventListener("click", () => {
     emitConsole("warn", "SECURITY", "Limpiando secretos, API Keys y llaves PGP/Nano de memoria/sesión.");
     clearSessionSecrets();
+    updateTopbarHealthPills();
     refreshAdminNanoBalanceUI();
   });
 
