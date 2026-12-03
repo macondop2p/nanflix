@@ -104,10 +104,33 @@ function resetSessionState(preAuth = { chk: 0, xno: 0 }) {
   session.bep10GraceUsed = false;
 }
 
+function getRegistryPeerWallets(infoHash) {
+  const cleanHash = String(infoHash || "").trim().toLowerCase();
+  const registry = typeof window !== "undefined" ? window.torrentPeerWallets : null;
+  if (!cleanHash || !(registry instanceof Map)) return [];
+
+  const peersMap = registry.get(cleanHash);
+  if (!(peersMap instanceof Map)) return [];
+
+  const wallets = [];
+  for (const [peerKey, entry] of peersMap.entries()) {
+    if (peerKey === "creator" || !entry?.wallet) continue;
+    const normalized = normalizeNanoAddress(entry.wallet);
+    if (isValidNanoAddress(normalized)) {
+      wallets.push(normalized);
+    }
+  }
+  return wallets;
+}
+
 function getAllVerifiedPeerWallets() {
   return Array.from(
     new Set(
-      [...(streamPlayer.getPeerWallets() || []), ...(liveSwarmStats.peerWallets || [])]
+      [
+        ...(streamPlayer.getPeerWallets() || []),
+        ...(liveSwarmStats.peerWallets || []),
+        ...getRegistryPeerWallets(activeTorrentInfoHash)
+      ]
         .map(normalizeNanoAddress)
         .filter(addr => isValidNanoAddress(addr))
     )
@@ -157,6 +180,7 @@ async function triggerAutoSettlement(film, trigger) {
     fallbackWallets: getAllVerifiedPeerWallets(),
     onStatusChange: mode => updateEscrowStatusUI(mode, session.preAuthorizedEscrowXno),
     onSettledSync: () => {
+      state.sessionSettled = true;
       state.sessionSpent = roundExactXno(Math.max(MIN_FLOOR_XNO, session.exactConsumedXno), 10);
       updateScreeningCostDisplay(session);
     }
@@ -169,7 +193,7 @@ const streamPlayer = createStreamPlayerManager({
   },
   onSwarmStats: stats => {
     liveSwarmStats = { ...liveSwarmStats, ...stats };
-    updateLiveRoomTelemetry(state.activeFilm, liveSwarmStats, streamPlayer.getPeerWallets());
+    updateLiveRoomTelemetry(state.activeFilm, liveSwarmStats, getAllVerifiedPeerWallets());
     syncReelAnimationWithChunks(liveSwarmStats);
   },
   onDownloadComplete: (trigger, torrent) => {
@@ -184,8 +208,12 @@ const streamPlayer = createStreamPlayerManager({
     session.downloadCompleted100 = true;
     if (!film || session.autoSettlementDone || session.settlementInFlight) return;
 
+    const connectedPeers = Math.max(
+      Number(torrent?.numPeers) || 0,
+      Number(liveSwarmStats.peers) || 0
+    );
     const hasUnidentifiedPeers =
-      liveSwarmStats.peers > 0 && getAllVerifiedPeerWallets().length === 0;
+      connectedPeers > 0 && getAllVerifiedPeerWallets().length === 0;
 
     if (hasUnidentifiedPeers && !session.bep10GraceUsed) {
       session.bep10GraceUsed = true;
@@ -308,6 +336,7 @@ export function openScreening(filmId) {
 
   state.balance = roundExactXno(Math.max(0, state.balance - session.preAuthorizedEscrowXno), 12);
   state.activeFilm = film;
+  state.sessionSettled = false;
   state.sessionSpent = 0;
   state.elapsedSeconds = 0;
 
@@ -318,10 +347,13 @@ export function openScreening(filmId) {
   const split = resolveFilmSplitPolicy(film, state.identity.activeNanoAddress);
   const modeKickerEl = $("screeningModeKicker");
   if (modeKickerEl) {
+    const cPct = Number(split.creatorPct ?? (split.mode === "LICENSED" ? 50 : 0));
+    const nPct = Number(split.nodesPct ?? (split.mode === "LICENSED" ? 40 : 90));
+    const tPct = Number(split.theaterPct ?? 10);
     modeKickerEl.textContent =
       split.mode === "LICENSED"
-        ? "SALA LICENCIADA (50% CREADOR / 40% NODOS / 10% TEATRO) // 1 CHK = 16 KB"
-        : "SALA LIBRE COMUNITARIA (90% NODOS / 10% TEATRO) // 1 CHK = 16 KB";
+        ? `SALA LICENCIADA (${cPct}% CREADOR / ${nPct}% NODOS / ${tPct}% TEATRO) // 1 CHK = 16 KB`
+        : `SALA LIBRE COMUNITARIA (${nPct}% NODOS / ${tPct}% TEATRO) // 1 CHK = 16 KB`;
   }
 
   const chkPerPiece = getPieceRateChk(film);
@@ -368,11 +400,11 @@ export function openScreening(filmId) {
     const elapsedEl = $("playerElapsed");
     if (elapsedEl) {
       const mins = pad2(Math.floor(state.elapsedSeconds / 60));
-      const secs = pad2(state.elapsedSeconds % 60);
+      const secs = pad2(Math.floor(state.elapsedSeconds % 60));
       elapsedEl.textContent = `${mins}:${secs}`;
     }
 
-    updateLiveRoomTelemetry(film, liveSwarmStats, streamPlayer.getPeerWallets());
+    updateLiveRoomTelemetry(film, liveSwarmStats, getAllVerifiedPeerWallets());
     syncReelAnimationWithChunks(liveSwarmStats);
   }, 1000);
 }
@@ -411,6 +443,7 @@ export async function closeScreening() {
     streamPlayer.detach({ preserveBoothSeeding: false });
 
     if (finishedFilm) {
+      state.sessionSettled = false;
       state.sessionSpent = 0;
       resetSessionState();
       syncOnChainNanoBalance({ silent: true });

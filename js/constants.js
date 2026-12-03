@@ -36,7 +36,7 @@ export const DEDICATED_NODE_CONFIG = deepFreeze({
   nanoRpcPrimary: "https://rpc.nano.to",
   nanoRpcFallbacks: [
     "https://rainstorm.city/api",
-    "https://mynano.ninja/api/node"
+    "https://node.somenano.com/proxy"
   ],
   // Parámetros Wire BitTorrent (16 KB por bloque)
   wireChunkBytes: 16384,
@@ -100,7 +100,7 @@ TKvPuGnMAQDvyqNkcOcrwtVitprBYO/Vtwr8FHfD8pP3bemqSuVnnQEA16DTsVPV
  * 4. CONFIGURACIÓN DE RED NANO (XNO) Y ECONOMÍA P2P
  * - Licenciado: 50% Creador / 40% Nodos / 10% Teatro-Vitrinas-Página
  * - Libre:       0% Creador / 90% Nodos / 10% Teatro-Vitrinas-Página
- * - Umbral on-chain: 1 CHK (10^20 raw) mínimo por bloque SEND
+ * - Umbral sesión on-chain: 1 CHK (10^20 raw) | Mínimo por destinatario split: 0.1 CHK (10^19 raw)
  * - Piso mínimo de cobro por recurso/función: 100 CHK (0.00000001 XNO)
  */
 const ORDERED_NANO_RPCS = [
@@ -108,8 +108,20 @@ const ORDERED_NANO_RPCS = [
   ...DEDICATED_NODE_CONFIG.nanoRpcFallbacks
 ];
 
-const MIN_CHAIN_TX_CHK = 1;            // 1 CHK = 0.0000000001 XNO (10^20 raw) mínimo on-chain
+const MIN_CHAIN_TX_CHK = 1;            // 1 CHK = 0.0000000001 XNO (10^20 raw) mínimo de sesión
 const MIN_FLOOR_CHARGE_CHK = 100;      // 100 CHK = 0.00000001 XNO piso mínimo por recurso/función
+
+const LICENSED_SPLIT = deepFreeze({
+  creator: 0.50, // 50% al creador (creator_wallet del torrent)
+  seeders: 0.40, // 40% a los nodos WebRTC / PTQVI que aportan piezas
+  theater: 0.10  // 10% teatro / vitrinas / página
+});
+
+const FREE_SPLIT = deepFreeze({
+  creator: 0.00, // 0% sin regalías de creador
+  seeders: 0.90, // 90% a los nodos WebRTC / PTQVI que aportan piezas
+  theater: 0.10  // 10% teatro / vitrinas / página
+});
 
 export const NANO_CONFIG = deepFreeze({
   currency: "XNO",
@@ -122,7 +134,7 @@ export const NANO_CONFIG = deepFreeze({
   rpcPresets: [
     { label: "Nano.to RPC (Recomendado / API Key)", url: "https://rpc.nano.to" },
     { label: "Rainstorm City (Público CORS)", url: "https://rainstorm.city/api" },
-    { label: "MyNano Ninja (Público CORS)", url: "https://mynano.ninja/api/node" },
+    { label: "SomeNano Proxy (Público CORS)", url: "https://node.somenano.com/proxy" },
     { label: "Nodo Local (127.0.0.1:7076)", url: "http://127.0.0.1:7076" }
   ],
   // Representante por defecto para cuentas soberanas nuevas
@@ -130,23 +142,16 @@ export const NANO_CONFIG = deepFreeze({
   // Cuenta recolectora del mantenimiento del teatro / vitrinas / página (10% del split)
   theaterWallet: "nano_1b5teny6iyuhtfu4tnbkaxxbhno3mmjydpkh4npqe79fo8xcfwbi8yd395a4",
 
-  // Política para obras con licencia exclusiva en comunidad (50 / 40 / 10)
-  revenueSplit: {
-    creator: 0.50, // 50% al creador (creator_wallet del torrent)
-    seeders: 0.40, // 40% a los nodos WebRTC / PTQVI que aportan piezas
-    theater: 0.10  // 10% teatro / vitrinas / página
-  },
+  // Políticas de reparto económico
+  revenueSplit: LICENSED_SPLIT,
+  revenueSplitLicensed: LICENSED_SPLIT,
+  revenueSplitFree: FREE_SPLIT,
 
-  // Política para obras libres en comunidad (90 / 10)
-  revenueSplitFree: {
-    creator: 0.00, // 0% sin regalías de creador
-    seeders: 0.90, // 90% a los nodos WebRTC / PTQVI que aportan piezas
-    theater: 0.10  // 10% teatro / vitrinas / página
-  },
-
+  pricePerChunkXno: DEDICATED_NODE_CONFIG.pricePerPieceXno,
   minChainTxChk: MIN_CHAIN_TX_CHK,
   minChainTxXno: Number((MIN_CHAIN_TX_CHK * CHK_CONFIG.xnoPerChk).toFixed(10)), // 0.0000000001 XNO (1 CHK)
-  minReceivableRaw: (BigInt(MIN_CHAIN_TX_CHK) * CHK_CONFIG.rawPerChk).toString(), // "100000000000000000000"
+  minReceivableRaw: (BigInt(MIN_CHAIN_TX_CHK) * CHK_CONFIG.rawPerChk).toString(), // "100000000000000000000" (1 CHK)
+  minRecipientRaw: (CHK_CONFIG.rawPerChk / 10n).toString(), // "10000000000000000000" (0.1 CHK = 1 deci-CHK)
   minFloorChk: MIN_FLOOR_CHARGE_CHK,
   minFloorXno: Number((MIN_FLOOR_CHARGE_CHK * CHK_CONFIG.xnoPerChk).toFixed(10)), // 0.00000001 XNO (100 CHK)
   minBalanceToPlayChk: MIN_FLOOR_CHARGE_CHK,
@@ -224,7 +229,9 @@ export const PLAYER_RANKS = deepFreeze([
 export const CATALOG = deepFreeze([]);
 
 if (ENV_CONFIG.mode === "production") {
+  const licTag = `${Math.round(LICENSED_SPLIT.creator * 100)}/${Math.round(LICENSED_SPLIT.seeders * 100)}/${Math.round(LICENSED_SPLIT.theater * 100)}`;
+  const freeTag = `${Math.round(FREE_SPLIT.creator * 100)}/${Math.round(FREE_SPLIT.seeders * 100)}/${Math.round(FREE_SPLIT.theater * 100)}`;
   console.info(
-    `[NANFLIX PROD] Configuración activa | Admin PGP: ${ADMIN_PGP_CONFIG.uid} (${ADMIN_PGP_CONFIG.shortId}) | Nodo dedicado: ${DEDICATED_NODE_CONFIG.enabled ? "ON" : "OFF"} | Tarifa base: ${P2P_CONFIG.pricePerPieceChk} ${CHK_CONFIG.code} | Umbral TX: ${NANO_CONFIG.minChainTxChk} CHK | Piso recurso: ${NANO_CONFIG.minFloorChk} CHK | Split Lic: 50/40/10 | Libre: 0/90/10 | Trackers: ${P2P_CONFIG.trackers.length}`
+    `[NANFLIX PROD] Configuración activa | Admin PGP: ${ADMIN_PGP_CONFIG.uid} (${ADMIN_PGP_CONFIG.shortId}) | Nodo dedicado: ${DEDICATED_NODE_CONFIG.enabled ? "ON" : "OFF"} | Tarifa base: ${P2P_CONFIG.pricePerPieceChk} ${CHK_CONFIG.code} | Umbral TX: ${NANO_CONFIG.minChainTxChk} CHK | Piso recurso: ${NANO_CONFIG.minFloorChk} CHK | Split Lic: ${licTag} | Libre: ${freeTag} | Trackers: ${P2P_CONFIG.trackers.length}`
   );
 }

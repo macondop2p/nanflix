@@ -3,7 +3,7 @@
    ubicacion: sw.js (raíz de nanflix)
    ======================================================================== */
 
-const CACHE_VERSION = "nanflix-35mm-v1.2.3";
+const CACHE_VERSION = "nanflix-35mm-v1.2.4";
 const STATIC_CACHE = `static-${CACHE_VERSION}`;
 const VENDOR_CACHE = `vendor-${CACHE_VERSION}`;
 

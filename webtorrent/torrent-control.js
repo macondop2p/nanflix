@@ -1,6 +1,6 @@
 /* ========================================================================
    NANFLIX // 35MM — FACHADA DEL MOTOR WEBTORRENT + STREAMING PROGRESIVO
-   ubicacion: nanflix-pwa/webtorrent/torrent-control.js(NO BORRAR)
+   ubicacion: nanflix-pwa/webtorrent/torrent-control.js (NO BORRAR)
    ======================================================================== */
 
 import {
@@ -32,10 +32,17 @@ export {
   getGlobalSwarmTelemetry
 };
 
-window.NanflixP2P = Object.freeze({
-  getOrCreateTorrentClient,
-  fetchTextFromMagnet,
-  streamFilmToVideoElement,
-  setBoothSeedingState,
-  getGlobalSwarmTelemetry
-});
+if (typeof window !== "undefined") {
+  window.NanflixP2P = Object.freeze({
+    WIRE_CHUNK_BYTES,
+    PRICE_PER_PIECE,
+    getOrCreateTorrentClient,
+    getActiveTorrent,
+    removeTorrentByMagnet,
+    extractCreatorWalletFromMagnet,
+    fetchTextFromMagnet,
+    streamFilmToVideoElement,
+    setBoothSeedingState,
+    getGlobalSwarmTelemetry
+  });
+}

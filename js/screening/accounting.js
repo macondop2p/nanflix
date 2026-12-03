@@ -3,24 +3,24 @@
    ubicacion: nanflix-pwa/js/screening/accounting.js
    ======================================================================== */
 
-import { NANO_CONFIG, CHK_CONFIG } from "../constants.js";
+import { DEDICATED_NODE_CONFIG, NANO_CONFIG, CHK_CONFIG } from "../constants.js";
 import {
   xnoToChk,
   chkToXno as utilsChkToXno,
   normalizeNanoAddress,
   isValidNanoAddress
 } from "../utils.js";
-import { PRICE_PER_PIECE, WIRE_CHUNK_BYTES } from "../../webtorrent/torrent-control.js";
+import { WIRE_CHUNK_BYTES } from "../../webtorrent/wt-client.js";
 
 export const MIN_CHAIN_TX_CHK = Math.max(1, Number(NANO_CONFIG.minChainTxChk) || 1);
 export const MIN_CHAIN_TX_XNO = Number(NANO_CONFIG.minChainTxXno) || 0.0000000001;
 export const MIN_FLOOR_CHK = Math.max(1, Number(NANO_CONFIG.minFloorChk) || 100);
 export const MIN_FLOOR_XNO = Number(NANO_CONFIG.minFloorXno) || 0.00000001;
 
-export const RAW_PER_DECI_CHK = 10n ** 19n; // 0.1 CHK = 10^19 raw
+export const RAW_PER_DECI_CHK = 10n ** 19n; // 0.1 CHK = 10^19 raw (10^-11 XNO)
 export const MIN_RECIPIENT_RAW = BigInt(
-  NANO_CONFIG.minReceivableRaw || "100000000000000000000"
-); // 1 CHK = 10^20 raw
+  NANO_CONFIG.minRecipientRaw || NANO_CONFIG.minReceivableRaw || "10000000000000000000"
+); // 0.1 CHK = 10^19 raw
 
 export function roundExactXno(val, decimals = 12) {
   const num = Number(val);
@@ -52,22 +52,43 @@ export function getPieceRateChk(film) {
   const rateXno =
     Number(film?.pricePerChunkXno) > 0
       ? Number(film.pricePerChunkXno)
-      : PRICE_PER_PIECE || CHK_CONFIG.xnoPerChk;
+      : Number(NANO_CONFIG.pricePerChunkXno) > 0
+        ? Number(NANO_CONFIG.pricePerChunkXno)
+        : CHK_CONFIG.xnoPerChk || 0.0000000001;
 
   return Math.max(1, xnoToChk(rateXno));
 }
 
+function normalizeSplitRatios(rawSplit, fallback) {
+  const c = Math.max(0, Number(rawSplit?.creator ?? fallback.creator) || 0);
+  const s = Math.max(0, Number(rawSplit?.seeders ?? rawSplit?.nodes ?? fallback.seeders) || 0);
+  const t = Math.max(0, Number(rawSplit?.theater ?? fallback.theater) || 0);
+  const sum = c + s + t;
+
+  if (sum <= 0) {
+    return { ...fallback };
+  }
+
+  return {
+    creator: Number((c / sum).toFixed(4)),
+    seeders: Number((s / sum).toFixed(4)),
+    theater: Number((t / sum).toFixed(4))
+  };
+}
+
 export function resolveFilmSplitPolicy(film, senderAddress = "") {
-  const licensedSplit = NANO_CONFIG.revenueSplitLicensed || NANO_CONFIG.revenueSplit || {
-    creator: 0.50,
-    seeders: 0.40,
-    theater: 0.10
-  };
-  const freeSplit = NANO_CONFIG.revenueSplitFree || {
-    creator: 0.00,
-    seeders: 0.90,
-    theater: 0.10
-  };
+  const defaultLicensed = DEDICATED_NODE_CONFIG?.enabled
+    ? { creator: 0.60, seeders: 0.30, theater: 0.10 }
+    : { creator: 0.50, seeders: 0.40, theater: 0.10 };
+
+  const licensedRatios = normalizeSplitRatios(
+    NANO_CONFIG.revenueSplitLicensed || NANO_CONFIG.revenueSplit,
+    defaultLicensed
+  );
+  const freeRatios = normalizeSplitRatios(
+    NANO_CONFIG.revenueSplitFree,
+    { creator: 0.00, seeders: 0.90, theater: 0.10 }
+  );
 
   const creatorAddr = normalizeNanoAddress(film?.creatorWallet);
   const senderAddr = normalizeNanoAddress(senderAddress);
@@ -77,9 +98,18 @@ export function resolveFilmSplitPolicy(film, senderAddress = "") {
     isValidNanoAddress(creatorAddr) &&
     creatorAddr !== senderAddr;
 
-  return isLicensed
-    ? { mode: "LICENSED", ...licensedSplit }
-    : { mode: "COMMUNITY_FREE", ...freeSplit };
+  const active = isLicensed ? licensedRatios : freeRatios;
+
+  return {
+    mode: isLicensed ? "LICENSED" : "COMMUNITY_FREE",
+    creator: active.creator,
+    seeders: active.seeders,
+    nodes: active.seeders,
+    theater: active.theater,
+    creatorPct: Math.round(active.creator * 100),
+    nodesPct: Math.round(active.seeders * 100),
+    theaterPct: Math.round(active.theater * 100)
+  };
 }
 
 /**

@@ -15,6 +15,7 @@ import {
   ACTIVE_TRACKERS,
   VIDEO_FILE_REGEX,
   WIRE_CHUNK_BYTES,
+  getActiveTorrent,
   getOrCreateTorrentClient,
   removeTorrentByMagnet
 } from "./wt-client.js";
@@ -249,7 +250,6 @@ function mountSmartProgressiveStream(videoFile, videoElement, onError) {
   let activeReadStream = null;
   let isStreamPaused = false;
   let bytesReadFromTorrent = 0;
-  let lastDataTimestamp = Date.now();
   let mediaSource = null;
   let objectUrl = "";
   let aborted = false;
@@ -333,7 +333,6 @@ function mountSmartProgressiveStream(videoFile, videoElement, onError) {
         if (aborted || fellBackToRenderTo) return;
         const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
         bytesReadFromTorrent += bytes.byteLength;
-        lastDataTimestamp = Date.now();
         pendingChunks.push(bytes);
         pumpQueue();
       });
@@ -569,7 +568,6 @@ function mountSmartProgressiveStream(videoFile, videoElement, onError) {
 
     const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
     bytesReadFromTorrent += bytes.byteLength;
-    lastDataTimestamp = Date.now();
     sniffChunks.push(bytes);
     sniffedBytes += bytes.byteLength;
 
@@ -678,18 +676,26 @@ export function streamFilmToVideoElement({
     return Promise.reject(new Error("Enlace magnético de proyección inválido."));
   }
 
+  let resolvedTorrent = getActiveTorrent(magnetURI);
+
   const nanoWireExtension = createNanoWireExtension(
     () => state.identity?.activeNanoAddress || "",
     peerInfo => {
-      const activeT = client.get(magnetURI);
+      const activeT = resolvedTorrent || getActiveTorrent(magnetURI);
       if (activeT?.infoHash && peerInfo?.peerId && peerInfo?.wallet) {
-        registerPeerWalletInRegistry(activeT.infoHash, peerInfo.peerId, peerInfo.wallet);
+        registerPeerWalletInRegistry(
+          activeT.infoHash,
+          peerInfo.peerId,
+          peerInfo.wallet,
+          peerInfo.wire
+        );
       }
       onPeerWallet?.(peerInfo);
     }
   );
 
   const attachWireAndMedia = torrent => {
+    resolvedTorrent = torrent;
     if (torrent.paused) {
       torrent.resume();
     }
@@ -703,6 +709,7 @@ export function streamFilmToVideoElement({
     let retryTimer = null;
     let mediaMounted = false;
     let initialStartDone = false;
+    let localWalletAnnounced = false;
 
     const tryMountMedia = () => {
       if (mediaMounted || torrent.destroyed) return false;
@@ -788,6 +795,11 @@ export function streamFilmToVideoElement({
       if (torrent.destroyed) {
         clearInterval(statsInterval);
         return;
+      }
+
+      if (!localWalletAnnounced && state.identity?.activeNanoAddress && Array.isArray(torrent.wires)) {
+        localWalletAnnounced = true;
+        torrent.wires.forEach(w => w.nanflixAnnounceWallet?.());
       }
 
       const targetVideo = videoElement || document.getElementById("projectorVideo");
@@ -878,20 +890,26 @@ export function streamFilmToVideoElement({
     };
   };
 
-  const existing = client.get(magnetURI);
-  if (existing) {
-    if (existing.ready) {
-      return Promise.resolve(attachWireAndMedia(existing));
+  if (resolvedTorrent) {
+    bindWireAccountingAndHandshake(resolvedTorrent, nanoWireExtension);
+    if (resolvedTorrent.ready) {
+      return Promise.resolve(attachWireAndMedia(resolvedTorrent));
     }
     return new Promise(resolve => {
-      existing.once("ready", () => resolve(attachWireAndMedia(existing)));
+      resolvedTorrent.once("ready", () => resolve(attachWireAndMedia(resolvedTorrent)));
     });
   }
 
   return new Promise(resolve => {
-    client.add(magnetURI, { announce: ACTIVE_TRACKERS }, torrent => {
+    const addedTorrent = client.add(magnetURI, { announce: ACTIVE_TRACKERS }, torrent => {
       NanFlixP2PLog.info(`Proyección enlazada al swarm (${torrent.infoHash.slice(0, 12)}...).`);
       resolve(attachWireAndMedia(torrent));
     });
+
+    // Enlazar BEP-10 y contabilidad inmediatamente antes de recibir metadata/wires
+    if (addedTorrent) {
+      resolvedTorrent = addedTorrent;
+      bindWireAccountingAndHandshake(addedTorrent, nanoWireExtension);
+    }
   });
 }

@@ -26,32 +26,53 @@ import {
   resolveFilmSplitPolicy
 } from "./accounting.js";
 
+function normalizeInfoHash(infoHash) {
+  return String(infoHash || "").trim().toLowerCase();
+}
+
 export function getWeightedPeerContributions(infoHash, fallbackWallets, senderAddress) {
   const senderLower = normalizeNanoAddress(senderAddress);
-  const peersMap = infoHash ? torrentPeerRegistry.get(infoHash) : null;
+  const cleanHash = normalizeInfoHash(infoHash);
+  const peersMap = cleanHash ? torrentPeerRegistry.get(cleanHash) : null;
   const aggregatedByWallet = new Map();
+  const zeroPieceWallets = new Map();
 
-  if (peersMap) {
+  if (peersMap instanceof Map) {
     for (const [peerId, entry] of peersMap.entries()) {
       if (peerId === "creator") continue;
       const wallet = normalizeNanoAddress(entry?.wallet);
       const pieces = Math.max(0, Number(entry?.downloadedPieces) || 0);
-      if (isValidNanoAddress(wallet) && wallet !== senderLower && pieces > 0) {
-        aggregatedByWallet.set(wallet, (aggregatedByWallet.get(wallet) || 0) + pieces);
+      if (!isValidNanoAddress(wallet) || wallet === senderLower) continue;
+
+      if (pieces > 0) {
+        const existing = aggregatedByWallet.get(wallet);
+        if (existing) {
+          existing.pieces += pieces;
+        } else {
+          aggregatedByWallet.set(wallet, { wallet, pieces, peerId: String(peerId || "") });
+        }
+      } else if (!zeroPieceWallets.has(wallet)) {
+        zeroPieceWallets.set(wallet, { wallet, pieces: 1, peerId: String(peerId || "") });
       }
+    }
+  }
+
+  if (aggregatedByWallet.size === 0 && zeroPieceWallets.size > 0) {
+    for (const [wallet, item] of zeroPieceWallets.entries()) {
+      aggregatedByWallet.set(wallet, item);
     }
   }
 
   if (aggregatedByWallet.size === 0) {
     for (const w of fallbackWallets || []) {
       const clean = normalizeNanoAddress(w);
-      if (isValidNanoAddress(clean) && clean !== senderLower) {
-        aggregatedByWallet.set(clean, 1);
+      if (isValidNanoAddress(clean) && clean !== senderLower && !aggregatedByWallet.has(clean)) {
+        aggregatedByWallet.set(clean, { wallet: clean, pieces: 1, peerId: "" });
       }
     }
   }
 
-  return Array.from(aggregatedByWallet.entries()).map(([wallet, pieces]) => ({ wallet, pieces }));
+  return Array.from(aggregatedByWallet.values());
 }
 
 export function buildSettlementRecipients({
@@ -62,6 +83,7 @@ export function buildSettlementRecipients({
   fallbackWallets
 }) {
   const normalizedSender = normalizeNanoAddress(senderAddr);
+  const cleanHash = normalizeInfoHash(infoHash);
   const totalDeciChk = Math.round(totalChkToSettle * 10);
   const split = resolveFilmSplitPolicy(film, normalizedSender);
 
@@ -69,7 +91,7 @@ export function buildSettlementRecipients({
   let theaterDeciChk = Math.floor(totalDeciChk * split.theater);
   let nodesPoolDeciChk = Math.max(0, totalDeciChk - creatorDeciChk - theaterDeciChk);
 
-  const peerContributions = getWeightedPeerContributions(infoHash, fallbackWallets, normalizedSender);
+  const peerContributions = getWeightedPeerContributions(cleanHash, fallbackWallets, normalizedSender);
   const totalPeerPieces = peerContributions.reduce((acc, p) => acc + p.pieces, 0);
 
   const recipients = [];
@@ -86,8 +108,10 @@ export function buildSettlementRecipients({
       const peerRaw = deciChkToRawString(peerDeci);
       if (BigInt(peerRaw) >= MIN_RECIPIENT_RAW) {
         recipients.push({
-          role: "NODE_SEEDER",
+          role: "SEEDER",
           address: peer.wallet,
+          peerId: peer.peerId || "",
+          infoHash: cleanHash,
           deciChk: peerDeci,
           chk: peerDeci / 10,
           amountXno: deciChkToXno(peerDeci),
@@ -105,11 +129,13 @@ export function buildSettlementRecipients({
   if (
     split.mode === "LICENSED" &&
     BigInt(creatorRaw) >= MIN_RECIPIENT_RAW &&
-    isValidNanoAddress(creatorAddr)
+    isValidNanoAddress(creatorAddr) &&
+    creatorAddr !== normalizedSender
   ) {
     recipients.unshift({
       role: "CREATOR",
       address: creatorAddr,
+      infoHash: cleanHash,
       deciChk: creatorDeciChk,
       chk: creatorDeciChk / 10,
       amountXno: deciChkToXno(creatorDeciChk),
@@ -127,6 +153,7 @@ export function buildSettlementRecipients({
     recipients.push({
       role: "THEATER",
       address: theaterAddr,
+      infoHash: cleanHash,
       deciChk: theaterDeciChk,
       chk: theaterDeciChk / 10,
       amountXno: deciChkToXno(theaterDeciChk),
@@ -148,6 +175,7 @@ export async function settleScreeningSession({
 }) {
   if (!film || session.autoSettlementDone || session.settlementInFlight) return null;
 
+  const cleanHash = normalizeInfoHash(infoHash);
   const senderAddr = normalizeNanoAddress(state.identity?.activeNanoAddress);
   const seed = state.identity?.unlockedSeed || state.identity?.sovereign?.nanoSeed || "";
 
@@ -185,7 +213,7 @@ export async function settleScreeningSession({
     film,
     totalChkToSettle,
     senderAddr,
-    infoHash,
+    infoHash: cleanHash,
     fallbackWallets
   });
 
@@ -212,7 +240,8 @@ export async function settleScreeningSession({
       txHashes = await window.NanflixWallet.sendBatchPayout({
         seed,
         fromAddress: senderAddr,
-        recipients
+        recipients,
+        infoHash: cleanHash
       });
     }
 
@@ -231,10 +260,15 @@ export async function settleScreeningSession({
     onStatusChange("SETTLED");
     saveSessionToStorage();
 
+    const cPct = Math.round((split.creator || 0) * 100);
+    const nPct = Math.round((split.nodes || 0) * 100);
+    const tPct = Math.round((split.theater || 0) * 100);
+    const splitTag = split.mode === "LICENSED" ? `${cPct}/${nPct}/${tPct}` : `${nPct}/${tPct}`;
+
     const primaryHash = Array.isArray(txHashes) ? txHashes[0] : String(txHashes || "");
     if (txHashes) {
       addLedgerEntry(
-        `FUNCIÓN [${split.mode === "LICENSED" ? "50/40/10" : "90/10"}]: ${film.title} (${formatChk(totalPaidChk, { compact: true })})`,
+        `FUNCIÓN [${splitTag}]: ${film.title} (${formatChk(totalPaidChk, { compact: true })})`,
         `-${paidLabel}`,
         "out",
         primaryHash

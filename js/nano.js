@@ -20,7 +20,7 @@ const WORK_THRESHOLD_RECEIVE = "fffffe0000000000";
 let walletTxQueue = Promise.resolve();
 
 /* ------------------------------------------------------------------------
-   1. DETECCIÓN DE LIBRERÍA CRIPTOGRÁFICA Y CONVERSIÓN EXACTA RAW (BigInt)
+1. DETECCIÓN DE LIBRERÍA CRIPTOGRÁFICA Y CONVERSIÓN EXACTA RAW (BigInt)
    ------------------------------------------------------------------------ */
 
 function getNanoLib() {
@@ -30,6 +30,24 @@ function getNanoLib() {
     if (window.NanoCurrency) return window.NanoCurrency;
   }
   return null;
+}
+
+function expandScientificString(str) {
+  const match = str.match(/^(\d+)(?:\.(\d+))?e([+-]?\d+)$/i);
+  if (!match) return "";
+  const intPart = match[1];
+  const fracPart = match[2] || "";
+  const exp = parseInt(match[3], 10);
+  const digits = intPart + fracPart;
+  const pointPos = intPart.length + exp;
+
+  if (pointPos <= 0) {
+    return `0.${"0".repeat(-pointPos)}${digits}`;
+  }
+  if (pointPos >= digits.length) {
+    return `${digits}${"0".repeat(pointPos - digits.length)}`;
+  }
+  return `${digits.slice(0, pointPos)}.${digits.slice(pointPos)}`;
 }
 
 /**
@@ -42,9 +60,8 @@ export function xnoToRawBigInt(amountXno) {
   if (!str) return 0n;
 
   if (/e/i.test(str)) {
-    const num = Number(str);
-    if (!Number.isFinite(num) || num <= 0) return 0n;
-    str = num.toFixed(30);
+    str = expandScientificString(str);
+    if (!str) return 0n;
   }
 
   if (!/^\d+(?:\.\d+)?$/.test(str)) return 0n;
@@ -53,14 +70,14 @@ export function xnoToRawBigInt(amountXno) {
 }
 
 /**
- * Convierte CHK (entero o decimal hasta 0.1 CHK) a BigInt RAW exacto (1 CHK = 10^20 raw).
+ * Convierte CHK (entero o decimal hasta 0.001 CHK) a BigInt RAW exacto (1 CHK = 10^20 raw).
  */
 export function chkToRawBigInt(amountChk) {
   const num = Number(amountChk);
   if (!Number.isFinite(num) || num <= 0) return 0n;
-  const deciChk = BigInt(Math.round(num * 10));
-  const rawPerDeciChk = (CHK_CONFIG?.rawPerChk || 10n ** 20n) / 10n; // 10^19 raw
-  return deciChk * rawPerDeciChk;
+  const milliChk = BigInt(Math.round(num * 1000));
+  const rawPerMilliChk = (CHK_CONFIG?.rawPerChk || 10n ** 20n) / 1000n; // 10^17 raw
+  return milliChk * rawPerMilliChk;
 }
 
 export function rawToXnoExact(rawStr, decimals = 12) {
@@ -77,7 +94,7 @@ export function rawToXnoExact(rawStr, decimals = 12) {
 }
 
 /* ------------------------------------------------------------------------
-   2. GENERACIÓN Y DERIVACIÓN DE BÓVEDA SOBERANA (ED25519 / BLAKE2B)
+2. GENERACIÓN Y DERIVACIÓN DE BÓVEDA SOBERANA (ED25519 / BLAKE2B)
    ------------------------------------------------------------------------ */
 
 export function generateSovereignWallet() {
@@ -94,7 +111,7 @@ export function generateSovereignWallet() {
       seed: created.seed.toUpperCase(),
       privateKey: acc.privateKey,
       publicKey: acc.publicKey,
-      address: acc.address.replace(/^xrb_/, "nano_").toLowerCase()
+      address: acc.address.replace(/^xrb_/i, "nano_").toLowerCase()
     };
   }
 
@@ -137,7 +154,7 @@ export function deriveAccountFromSecret(seedOrMnemonic, accountIndex = 0) {
         seed: restored.seed.toUpperCase(),
         privateKey: acc.privateKey,
         publicKey: acc.publicKey,
-        address: acc.address.replace(/^xrb_/, "nano_").toLowerCase()
+        address: acc.address.replace(/^xrb_/i, "nano_").toLowerCase()
       };
     }
 
@@ -148,7 +165,7 @@ export function deriveAccountFromSecret(seedOrMnemonic, accountIndex = 0) {
         seed: seed128,
         privateKey: acc.privateKey,
         publicKey: acc.publicKey,
-        address: acc.address.replace(/^xrb_/, "nano_").toLowerCase()
+        address: acc.address.replace(/^xrb_/i, "nano_").toLowerCase()
       };
     }
 
@@ -160,7 +177,7 @@ export function deriveAccountFromSecret(seedOrMnemonic, accountIndex = 0) {
         seed: seed64,
         privateKey: acc.privateKey,
         publicKey: acc.publicKey,
-        address: acc.address.replace(/^xrb_/, "nano_").toLowerCase()
+        address: acc.address.replace(/^xrb_/i, "nano_").toLowerCase()
       };
     }
   }
@@ -182,7 +199,7 @@ export function deriveAccountFromSecret(seedOrMnemonic, accountIndex = 0) {
 }
 
 /* ------------------------------------------------------------------------
-   3. GENERACIÓN DE PoW (RPC CON FALLBACK LOCAL) Y FIRMA DE BLOQUES STATE
+3. GENERACIÓN DE PoW (RPC CON FALLBACK LOCAL) Y FIRMA DE BLOQUES STATE
    ------------------------------------------------------------------------ */
 
 async function resolveBlockWork(lib, targetHash, subtype = "send") {
@@ -252,7 +269,7 @@ function signStateReceiveBlock(lib, params, privateKey) {
 }
 
 /* ------------------------------------------------------------------------
-   4. EMBOLSADO AUTOMÁTICO DE DEPÓSITOS PENDIENTES (RECEIVE / OPEN)
+4. EMBOLSADO AUTOMÁTICO DE DEPÓSITOS PENDIENTES (RECEIVE / OPEN)
    ------------------------------------------------------------------------ */
 
 export function receivePending(seedOrMnemonic, expectedAddress = "", accountIndex = 0) {
@@ -263,7 +280,10 @@ export function receivePending(seedOrMnemonic, expectedAddress = "", accountInde
     let derived = null;
     try {
       derived = deriveAccountFromSecret(seedOrMnemonic, accountIndex);
-      const address = String(expectedAddress || derived.address).trim().toLowerCase();
+      const address = String(expectedAddress || derived.address)
+        .trim()
+        .toLowerCase()
+        .replace(/^xrb_/, "nano_");
 
       if (!isValidNanoAddress(address) || address !== derived.address) {
         throw new Error("La dirección activa no coincide con la semilla local.");
@@ -362,7 +382,7 @@ export function receivePending(seedOrMnemonic, expectedAddress = "", accountInde
 }
 
 /* ------------------------------------------------------------------------
-   5. LIQUIDACIÓN MULTI-DESTINATARIO ENCADENADA (CREADOR + NODOS + TEATRO)
+5. LIQUIDACIÓN MULTI-DESTINATARIO ENCADENADA (CREADOR + NODOS + TEATRO)
    ------------------------------------------------------------------------ */
 
 function resolveRecipientRawAmount(recipient) {
@@ -381,7 +401,13 @@ function resolveRecipientRawAmount(recipient) {
   return 0n;
 }
 
-export function sendBatchPayout({ seed, fromAddress, recipients = [], accountIndex = 0 } = {}) {
+export function sendBatchPayout({
+  seed,
+  fromAddress,
+  recipients = [],
+  infoHash = "",
+  accountIndex = 0
+} = {}) {
   const task = async () => {
     const lib = getNanoLib();
     if (!lib) {
@@ -392,11 +418,15 @@ export function sendBatchPayout({ seed, fromAddress, recipients = [], accountInd
       throw new Error("No hay semilla soberana activa en RAM para firmar bloques.");
     }
 
+    const defaultInfoHash = String(infoHash || "").trim().toLowerCase();
+
     const validRecipients = (Array.isArray(recipients) ? recipients : [])
       .map(r => ({
         role: r.role || "PEER",
-        address: String(r.address || "").trim().toLowerCase(),
-        rawAmount: resolveRecipientRawAmount(r)
+        address: String(r.address || "").trim().toLowerCase().replace(/^xrb_/, "nano_"),
+        rawAmount: resolveRecipientRawAmount(r),
+        infoHash: String(r.infoHash || defaultInfoHash).trim().toLowerCase(),
+        peerId: String(r.peerId || "").trim().toLowerCase()
       }))
       .filter(r => isValidNanoAddress(r.address) && r.rawAmount > 0n);
 
@@ -407,7 +437,10 @@ export function sendBatchPayout({ seed, fromAddress, recipients = [], accountInd
     let derived = null;
     try {
       derived = deriveAccountFromSecret(seed, accountIndex);
-      const sender = String(fromAddress || derived.address).trim().toLowerCase();
+      const sender = String(fromAddress || derived.address)
+        .trim()
+        .toLowerCase()
+        .replace(/^xrb_/, "nano_");
 
       if (sender !== derived.address) {
         throw new Error("La dirección origen no corresponde con la semilla desbloqueada.");
@@ -471,13 +504,31 @@ export function sendBatchPayout({ seed, fromAddress, recipients = [], accountInd
           throw new Error(processRes?.error || `El nodo RPC rechazó el bloque SEND para ${target.role}.`);
         }
 
-        confirmedHashes.push(processRes.hash);
-        currentFrontier = processRes.hash;
+        const txHash = String(processRes.hash).toUpperCase();
+        const amountXno = rawToXnoExact(target.rawAmount, 10);
+
+        confirmedHashes.push(txHash);
+        currentFrontier = txHash;
         currentBalanceRaw -= target.rawAmount;
 
         console.info(
-          `[NANFLIX WALLET] ✔ SEND [${target.role}] (${rawToXnoExact(target.rawAmount)} XNO) → ${target.address.slice(0, 13)}... | Hash: ${processRes.hash}`
+          `[NANFLIX WALLET] ✔ SEND [${target.role}] (${amountXno} XNO) → ${target.address.slice(0, 13)}... | Hash: ${txHash}`
         );
+
+        if (typeof document !== "undefined") {
+          document.dispatchEvent(
+            new CustomEvent("nanflix:payment-settled", {
+              detail: {
+                role: target.role,
+                infoHash: target.infoHash,
+                peerId: target.peerId,
+                recipientWallet: target.address,
+                amountXno,
+                txHash
+              }
+            })
+          );
+        }
       }
 
       return confirmedHashes;
@@ -494,7 +545,7 @@ export function sendBatchPayout({ seed, fromAddress, recipients = [], accountInd
 }
 
 /* ------------------------------------------------------------------------
-   6. PUENTE GLOBAL PARA screening.js, taquilla.js Y profile.js
+6. PUENTE GLOBAL PARA screening.js, taquilla.js Y profile.js
    ------------------------------------------------------------------------ */
 
 export const NanflixWallet = Object.freeze({

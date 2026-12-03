@@ -8,21 +8,60 @@ import { isValidNanoAddress } from "../js/utils.js";
 import { NanFlixP2PLog } from "./console-logs.js";
 import { WIRE_CHUNK_BYTES, torrentPeerRegistry } from "./wt-client.js";
 
+const HEX_40_REGEX = /^[0-9a-f]{40}$/i;
+
 function normalizeInfoHash(infoHash) {
   return String(infoHash || "").trim().toLowerCase();
 }
 
 function normalizeNanoWallet(raw) {
   if (!raw) return "";
-  const normalized = String(raw).trim().toLowerCase().replace(/^xrb_/, "nano_");
+  let str = "";
+  if (typeof raw === "string") {
+    str = raw.trim();
+  } else if (raw instanceof Uint8Array || ArrayBuffer.isView(raw)) {
+    str = new TextDecoder("utf-8").decode(raw).trim();
+  } else {
+    str = String(raw).trim();
+  }
+  const normalized = str.toLowerCase().replace(/^xrb_/, "nano_");
   return isValidNanoAddress(normalized) ? normalized : "";
 }
 
+/**
+ * Normaliza cualquier identificador de peer (40-hex, string 20-bytes o Uint8Array)
+ * a formato canónico de 40 caracteres hexadecimales en minúsculas.
+ */
+export function normalizePeerKey(rawPeerId, fallbackKey = "") {
+  if (!rawPeerId) return String(fallbackKey || "").trim().toLowerCase();
+
+  if (typeof rawPeerId === "string") {
+    const clean = rawPeerId.trim();
+    if (HEX_40_REGEX.test(clean)) return clean.toLowerCase();
+    if (clean.length === 20) {
+      return Array.from(new TextEncoder().encode(clean))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+    }
+    return clean.toLowerCase();
+  }
+
+  if (rawPeerId instanceof Uint8Array || ArrayBuffer.isView(rawPeerId)) {
+    const bytes = new Uint8Array(rawPeerId.buffer, rawPeerId.byteOffset, rawPeerId.byteLength);
+    return Array.from(bytes)
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+
+  return String(fallbackKey || "").trim().toLowerCase();
+}
+
 function resolveWirePeerKey(wire, fallbackKey = "") {
+  if (wire?.nanflixPeerIdHex) {
+    return normalizePeerKey(wire.nanflixPeerIdHex, fallbackKey);
+  }
   if (wire?.peerId) {
-    return typeof wire.peerId === "string"
-      ? wire.peerId
-      : Array.from(wire.peerId, b => b.toString(16).padStart(2, "0")).join("");
+    return normalizePeerKey(wire.peerId, fallbackKey);
   }
   if (wire?.remoteAddress) {
     return `${wire.remoteAddress}:${wire.remotePort || 0}`;
@@ -32,7 +71,7 @@ function resolveWirePeerKey(wire, fallbackKey = "") {
 
 function ensurePeerEntry(infoHash, peerKey) {
   const hash = normalizeInfoHash(infoHash);
-  const key = String(peerKey || "").trim();
+  const key = normalizePeerKey(peerKey);
   if (!hash || !key) return null;
 
   if (!torrentPeerRegistry.has(hash)) {
@@ -42,10 +81,12 @@ function ensurePeerEntry(infoHash, peerKey) {
   const peersMap = torrentPeerRegistry.get(hash);
   if (!peersMap.has(key)) {
     peersMap.set(key, {
+      peerId: key,
       wallet: "",
       uploadedPieces: 0,
       downloadedPieces: 0,
-      totalPieces: 0
+      totalPieces: 0,
+      wire: null
     });
   }
   return peersMap.get(key);
@@ -67,7 +108,7 @@ export function extractCreatorWalletFromMagnet(magnetURI) {
 
 export function recordPeerChunkActivity(infoHash, peerId, direction, bytes) {
   const hash = normalizeInfoHash(infoHash);
-  const key = String(peerId || "").trim();
+  const key = normalizePeerKey(peerId);
   if (!hash || !key || !bytes || bytes <= 0) return;
 
   const piecesDelta = bytes / WIRE_CHUNK_BYTES;
@@ -90,29 +131,33 @@ export function recordPeerChunkActivity(infoHash, peerId, direction, bytes) {
     state.p2pMetrics.downloadedPieces += piecesDelta;
   }
 
-  document.dispatchEvent(
-    new CustomEvent("nanflix:p2p-chunk", {
-      detail: {
-        infoHash: hash,
-        peerId: key,
-        direction,
-        piecesDelta,
-        wallet: entry.wallet || null
-      }
-    })
-  );
+  if (typeof document !== "undefined") {
+    document.dispatchEvent(
+      new CustomEvent("nanflix:p2p-chunk", {
+        detail: {
+          infoHash: hash,
+          peerId: key,
+          direction,
+          piecesDelta,
+          wallet: entry.wallet || null
+        }
+      })
+    );
+  }
 }
 
-export function registerPeerWalletInRegistry(infoHash, peerId, wallet) {
+export function registerPeerWalletInRegistry(infoHash, peerId, wallet, wireRef = null) {
   const hash = normalizeInfoHash(infoHash);
-  const key = String(peerId || "").trim();
+  const key = normalizePeerKey(peerId);
   const validWallet = normalizeNanoWallet(wallet);
   if (!hash || !key || !validWallet) return;
 
-  // Crear la entrada si el handshake BEP-10 llegó antes que el primer bloque de datos
   const entry = ensurePeerEntry(hash, key);
   if (entry) {
     entry.wallet = validWallet;
+    if (wireRef) {
+      entry.wire = wireRef;
+    }
   }
 }
 
@@ -120,17 +165,21 @@ export function bindWireAccountingAndHandshake(torrent, nanoWireExtension) {
   if (!torrent || torrent._nanflixAccountingBound) return;
   torrent._nanflixAccountingBound = true;
 
-  const torrentHash = normalizeInfoHash(torrent.infoHash);
   const embeddedCreator = extractCreatorWalletFromMagnet(torrent.magnetURI);
 
-  if (embeddedCreator && torrentHash) {
-    const creatorEntry = ensurePeerEntry(torrentHash, "creator");
-    if (creatorEntry && !creatorEntry.wallet) {
-      creatorEntry.wallet = embeddedCreator;
+  const syncCreatorEntry = () => {
+    const activeHash = normalizeInfoHash(torrent.infoHash);
+    if (embeddedCreator && activeHash) {
+      const creatorEntry = ensurePeerEntry(activeHash, "creator");
+      if (creatorEntry && !creatorEntry.wallet) {
+        creatorEntry.wallet = embeddedCreator;
+      }
     }
-  }
+  };
 
-  const attachSingleWire = wire => {
+  syncCreatorEntry();
+
+  const attachSingleWire = (wire) => {
     if (!wire || wire._nanflixWireBound) return;
     wire._nanflixWireBound = true;
 
@@ -152,10 +201,11 @@ export function bindWireAccountingAndHandshake(torrent, nanoWireExtension) {
 
     let currentPeerKey = resolveWirePeerKey(wire);
 
-    // Si el handshake BitTorrent llega después de attachSingleWire, migrar la llave temporal al peerId definitivo
     const syncCanonicalPeerKey = () => {
+      syncCreatorEntry();
       const resolved = resolveWirePeerKey(wire, currentPeerKey);
-      const activeHash = normalizeInfoHash(torrent.infoHash || torrentHash);
+      const activeHash = normalizeInfoHash(torrent.infoHash);
+
       if (resolved !== currentPeerKey && activeHash) {
         const peersMap = torrentPeerRegistry.get(activeHash);
         const tempEntry = peersMap?.get(currentPeerKey);
@@ -168,32 +218,47 @@ export function bindWireAccountingAndHandshake(torrent, nanoWireExtension) {
             if (!targetEntry.wallet && tempEntry.wallet) {
               targetEntry.wallet = tempEntry.wallet;
             }
+            if (!targetEntry.wire && tempEntry.wire) {
+              targetEntry.wire = tempEntry.wire;
+            }
           }
           peersMap.delete(currentPeerKey);
         }
       }
       currentPeerKey = resolved;
 
-      const knownWallet = wire.nanflixPeerWallet || wire.nanflixRemoteNano;
-      if (knownWallet && activeHash) {
-        registerPeerWalletInRegistry(activeHash, currentPeerKey, knownWallet);
+      if (activeHash) {
+        const entry = ensurePeerEntry(activeHash, currentPeerKey);
+        if (entry && !entry.wire) {
+          entry.wire = wire;
+        }
+        const knownWallet = wire.nanflixPeerWallet || wire.nanflixRemoteNano;
+        if (knownWallet) {
+          registerPeerWalletInRegistry(activeHash, currentPeerKey, knownWallet, wire);
+        }
       }
     };
 
+    const onUpload = (bytes) => {
+      syncCanonicalPeerKey();
+      recordPeerChunkActivity(torrent.infoHash, currentPeerKey, "upload", bytes);
+    };
+
+    const onDownload = (bytes) => {
+      syncCanonicalPeerKey();
+      recordPeerChunkActivity(torrent.infoHash, currentPeerKey, "download", bytes);
+    };
+
+    syncCanonicalPeerKey();
+
     wire.on("handshake", syncCanonicalPeerKey);
-
-    wire.on("upload", bytes => {
-      syncCanonicalPeerKey();
-      recordPeerChunkActivity(torrent.infoHash || torrentHash, currentPeerKey, "upload", bytes);
-    });
-
-    wire.on("download", bytes => {
-      syncCanonicalPeerKey();
-      recordPeerChunkActivity(torrent.infoHash || torrentHash, currentPeerKey, "download", bytes);
-    });
+    wire.on("upload", onUpload);
+    wire.on("download", onDownload);
 
     wire.once("close", () => {
       wire.removeListener("handshake", syncCanonicalPeerKey);
+      wire.removeListener("upload", onUpload);
+      wire.removeListener("download", onDownload);
       wire._nanflixWireBound = false;
     });
   };
