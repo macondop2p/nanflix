@@ -3,7 +3,7 @@
    ubicacion: sw.js (raíz de nanflix)
    ======================================================================== */
 
-const CACHE_VERSION = "nanflix-35mm-v1.2.4";
+const CACHE_VERSION = "nanflix-35mm-v1.2.7";
 const STATIC_CACHE = `static-${CACHE_VERSION}`;
 const VENDOR_CACHE = `vendor-${CACHE_VERSION}`;
 
@@ -55,6 +55,8 @@ const APP_ASSETS = [
   "./webtorrent/magnet-text-fetcher.js",
   "./webtorrent/progressive-stream.js",
   "./webtorrent/booth-telemetry.js",
+  "./webtorrent/mse-buffer-pipeline.js",
+  "./webtorrent/iso-bmff-inspector.js",
 
   // Módulos de Lógica (js/)
   "./js/constants.js",

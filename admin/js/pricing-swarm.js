@@ -19,32 +19,53 @@ import {
   getEffectiveTrackers
 } from "./settings-store.js";
 
+const DEFAULT_INSPECT_TIMEOUT_MS = 15000;
+const INSPECT_CONCURRENCY = 3;
+const VISIBLE_XNO_DECIMALS = 6;
+const MAGNET_BTIH_REGEX = /^magnet:\?xt=urn:btih:([a-f0-9]{40}|[a-z2-7]{32})/i;
+
+function extractInfoHashFromMagnet(magnetURI) {
+  const match = String(magnetURI || "").trim().match(MAGNET_BTIH_REGEX);
+  return match ? match[1].toLowerCase() : "";
+}
+
 export function initWebTorrentSeeder() {
   if (!window.WebTorrent) {
     logAdmin("ADVERTENCIA: WebTorrent.js no está cargado.");
-    return;
+    return null;
   }
-  window.adminTorrentClient = new window.WebTorrent();
+
+  if (!window.adminTorrentClient || window.adminTorrentClient.destroyed) {
+    window.adminTorrentClient = new window.WebTorrent();
+    window.adminTorrentClient.on("error", err => {
+      logAdmin(`Aviso motor WebTorrent admin: ${err?.message || err}`);
+    });
+  }
+
   const trackers = getEffectiveTrackers();
   if ($("swarmStatus")) {
     $("swarmStatus").textContent = `SEEDER P2P: LISTO (${trackers.length} TRACKERS)`;
   }
+  return window.adminTorrentClient;
 }
 
 export async function syncDedicatedNodeChunkRate() {
   const settings = getRuntimeSettings();
   const seederUrl = String(settings.dedicatedSeederApi || "").trim().replace(/\/+$/, "");
-  if (!seederUrl) return Number(settings.pricePerChunkXno);
+  if (!seederUrl) return Number(settings.pricePerChunkXno) || XNO_PER_CHK;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
     const res = await fetch(`${seederUrl}/status`, { signal: controller.signal });
-    clearTimeout(timer);
-
     if (res.ok) {
       const data = await res.json();
-      const remoteRate = Number(data?.pricePerPieceXno ?? data?.ratePerChunkXno);
+      const remoteRate = Number(
+        data?.pricePerPieceXno ??
+        data?.ratePerChunkXno ??
+        data?.p2p?.pricePerPieceXno
+      );
       if (Number.isFinite(remoteRate) && remoteRate > 0) {
         setRuntimePricePerChunk(remoteRate);
         if ($("pricePerChunkInput")) $("pricePerChunkInput").value = remoteRate;
@@ -55,7 +76,9 @@ export async function syncDedicatedNodeChunkRate() {
       }
     }
   } catch (_) {
-    // Nodo dedicado local opcional: usa tarifa configurada en pestaña 2
+    // Nodo dedicado local opcional: conserva tarifa configurada en pestaña 2
+  } finally {
+    clearTimeout(timer);
   }
 
   return Number(getRuntimeSettings().pricePerChunkXno) || XNO_PER_CHK;
@@ -64,117 +87,175 @@ export async function syncDedicatedNodeChunkRate() {
 export function computeChunkPricingMetrics({ totalBytes, durationMinutes, pricePerChunkXno }) {
   const safeBytes = Math.max(0, Number(totalBytes) || 0);
   const safeMinutes = Math.max(1, Number(durationMinutes) || 90);
-  const ratePerChunk = Number(pricePerChunkXno) > 0
-    ? Number(pricePerChunkXno)
+  const rawRate = Number(pricePerChunkXno);
+  const ratePerChunk = Number.isFinite(rawRate) && rawRate > 0
+    ? rawRate
     : Number(getRuntimeSettings().pricePerChunkXno) || XNO_PER_CHK;
 
   const totalChunks16KB = Math.ceil(safeBytes / WIRE_CHUNK_BYTES);
-  const exactTotalXno = exactSettlementXno(totalChunks16KB * ratePerChunk, 10);
-  const exactRatePerMinXno = exactSettlementXno(exactTotalXno / safeMinutes, 10);
-
-  const chkPerChunk = xnoToChk(ratePerChunk);
-  const totalChk = xnoToChk(exactTotalXno);
+  const chkPerChunk = Math.max(1, xnoToChk(ratePerChunk));
+  const totalChk = totalChunks16KB * chkPerChunk;
   const chkPerMin = Math.round(totalChk / safeMinutes);
+
+  const exactPricePerChunkXno = exactSettlementXno(ratePerChunk, 12);
+  const exactTotalXno = exactSettlementXno(totalChunks16KB * exactPricePerChunkXno, 12);
+  const exactRatePerMinXno = exactSettlementXno(exactTotalXno / safeMinutes, 12);
 
   return {
     wireChunkBytes: WIRE_CHUNK_BYTES,
     totalBytes: safeBytes,
     totalChunks16KB,
-    pricePerChunkXno: exactSettlementXno(ratePerChunk, 12),
+    pricePerChunkXno: exactPricePerChunkXno,
     chkPerChunk,
     totalChk,
     chkPerMin,
     exactTotalXno,
     exactRatePerMinXno,
-    visibleTotalXno: roundVisibleXno(exactTotalXno, 4),
-    visibleRatePerMinXno: roundVisibleXno(exactRatePerMinXno, 4)
+    visibleTotalXno: roundVisibleXno(exactTotalXno, VISIBLE_XNO_DECIMALS),
+    visibleRatePerMinXno: roundVisibleXno(exactRatePerMinXno, VISIBLE_XNO_DECIMALS)
   };
 }
 
-export function inspectTorrentMetadata(magnetURI, timeoutMs = 15000) {
+export function inspectTorrentMetadata(magnetURI, timeoutMs = DEFAULT_INSPECT_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     const client = window.adminTorrentClient;
-    if (!client) {
+    if (!client || client.destroyed) {
       reject(new Error("Cliente WebTorrent administrativo no inicializado."));
       return;
     }
-    if (!magnetURI || !String(magnetURI).startsWith("magnet:?xt=urn:btih:")) {
+
+    const cleanMagnet = String(magnetURI || "").trim();
+    const expectedHash = extractInfoHashFromMagnet(cleanMagnet);
+    if (!expectedHash) {
       reject(new Error("El magnetURI de la bobina no es válido."));
       return;
     }
 
     const trackers = getEffectiveTrackers();
     let settled = false;
+    let addedTorrent = null;
+    let existingTorrent = null;
 
-    const timer = setTimeout(() => {
+    const removeIfTemporary = torrent => {
+      const target = torrent || addedTorrent;
+      if (!target || target.destroyed) return;
+      try {
+        if (Array.isArray(target.pieces) && target.pieces.length > 0) {
+          target.deselect(0, target.pieces.length - 1, false);
+        }
+        client.remove(target.infoHash || expectedHash, { destroyStore: true });
+      } catch (_) {}
+    };
+
+    const detachExistingListeners = () => {
+      if (!existingTorrent) return;
+      existingTorrent.removeListener("metadata", onExistingReady);
+      existingTorrent.removeListener("ready", onExistingReady);
+      existingTorrent.removeListener("error", onExistingError);
+    };
+
+    const failWith = err => {
       if (settled) return;
       settled = true;
-      reject(new Error(`Tiempo agotado (${timeoutMs / 1000}s) leyendo metadatos en el swarm.`));
+      clearTimeout(timer);
+      detachExistingListeners();
+      if (addedTorrent) {
+        removeIfTemporary(addedTorrent);
+      }
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+
+    const timer = setTimeout(() => {
+      failWith(new Error(`Tiempo agotado (${timeoutMs / 1000}s) leyendo metadatos en el swarm.`));
     }, timeoutMs);
 
     const extractAndCleanup = (torrent, shouldRemoveAfter) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      detachExistingListeners();
 
       const totalBytes =
         Number(torrent.length) ||
         (torrent.files || []).reduce((acc, f) => acc + (Number(f.length) || 0), 0);
       const nativePieceLength = Number(torrent.pieceLength) || WIRE_CHUNK_BYTES;
-      const nativePiecesCount = Array.isArray(torrent.pieces)
+      const nativePiecesCount = Array.isArray(torrent.pieces) && torrent.pieces.length > 0
         ? torrent.pieces.length
         : Math.ceil(totalBytes / nativePieceLength);
 
       const meta = {
-        infoHash: torrent.infoHash,
-        name: torrent.name,
+        infoHash: String(torrent.infoHash || expectedHash).toLowerCase(),
+        name: torrent.name || "",
         totalBytes,
         nativePieceLength,
         nativePiecesCount,
         totalChunks16KB: Math.ceil(totalBytes / WIRE_CHUNK_BYTES)
       };
 
-      if (shouldRemoveAfter && !torrent.destroyed) {
-        try {
-          client.remove(torrent.infoHash, { destroyStore: true });
-        } catch (_) {}
+      if (shouldRemoveAfter) {
+        removeIfTemporary(torrent);
       }
 
       resolve(meta);
     };
 
-    const existing = client.get(magnetURI);
-    if (existing) {
-      if (existing.ready && existing.length > 0) {
-        extractAndCleanup(existing, false);
+    const onExistingReady = () => extractAndCleanup(existingTorrent, false);
+    const onExistingError = err => failWith(err);
+
+    existingTorrent = client.get(cleanMagnet) || client.get(expectedHash);
+    if (existingTorrent && !existingTorrent.destroyed) {
+      if (existingTorrent.ready || existingTorrent.length > 0 || existingTorrent.info) {
+        extractAndCleanup(existingTorrent, false);
       } else {
-        existing.once("metadata", () => extractAndCleanup(existing, false));
+        existingTorrent.once("metadata", onExistingReady);
+        existingTorrent.once("ready", onExistingReady);
+        existingTorrent.once("error", onExistingError);
       }
       return;
     }
 
-    client.add(magnetURI, { announce: trackers }, torrent => {
+    addedTorrent = client.add(cleanMagnet, { announce: trackers }, torrent => {
       extractAndCleanup(torrent, true);
     });
+
+    if (addedTorrent && typeof addedTorrent.once === "function") {
+      addedTorrent.once("metadata", () => extractAndCleanup(addedTorrent, true));
+      addedTorrent.once("error", err => failWith(err));
+    }
   });
 }
 
+async function runWithConcurrency(tasks, concurrency = INSPECT_CONCURRENCY) {
+  if (!tasks.length) return;
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(concurrency, tasks.length) }, async () => {
+    while (cursor < tasks.length) {
+      const idx = cursor++;
+      await tasks[idx]();
+    }
+  });
+  await Promise.all(workers);
+}
+
 export async function recalculateCatalogPricingFromTorrents(catalogItems) {
+  if (!Array.isArray(catalogItems)) return [];
+
   const ratePerChunk = await syncDedicatedNodeChunkRate();
 
-  for (let i = 0; i < catalogItems.length; i++) {
-    const item = catalogItems[i];
-    const hasRealHash =
-      item.magnetURI &&
-      !item.magnetURI.includes("0000000000000000000000000000000000000000");
+  const tasks = catalogItems.map((item, idx) => async () => {
+    const parsedHash = extractInfoHashFromMagnet(item.magnetURI);
+    const hasRealHash = Boolean(parsedHash) && !/^0+$/.test(parsedHash);
     let totalBytes = Number(item.totalBytes) || 0;
 
     if (hasRealHash) {
+      item.infoHash = parsedHash;
       try {
         logAdmin(`Inspeccionando chunks de "${item.title}" en swarm P2P...`);
         const meta = await inspectTorrentMetadata(item.magnetURI);
-        totalBytes = meta.totalBytes;
-        item.infoHash = meta.infoHash;
+        if (meta.totalBytes > 0) {
+          totalBytes = meta.totalBytes;
+        }
+        item.infoHash = meta.infoHash || parsedHash;
         item.nativePieceLength = meta.nativePieceLength;
         item.nativePiecesCount = meta.nativePiecesCount;
       } catch (inspectErr) {
@@ -189,7 +270,8 @@ export async function recalculateCatalogPricingFromTorrents(catalogItems) {
       pricePerChunkXno: ratePerChunk
     });
 
-    item.id = i;
+    item.id = idx;
+    item.durationMinutes = durationMinutes;
     item.totalBytes = pricing.totalBytes;
     item.wireChunkBytes = pricing.wireChunkBytes;
     item.totalChunks16KB = pricing.totalChunks16KB;
@@ -201,7 +283,8 @@ export async function recalculateCatalogPricingFromTorrents(catalogItems) {
     item.visibleTotalXno = pricing.visibleTotalXno;
     item.exactRatePerMinXno = pricing.exactRatePerMinXno;
     item.exactTotalXno = pricing.exactTotalXno;
-  }
+  });
 
+  await runWithConcurrency(tasks, INSPECT_CONCURRENCY);
   return catalogItems;
 }

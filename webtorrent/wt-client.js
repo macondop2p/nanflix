@@ -5,6 +5,7 @@
 
 import { DEDICATED_NODE_CONFIG, P2P_CONFIG } from "../js/constants.js";
 import { NanFlixP2PLog } from "./console-logs.js";
+import { bindWireAccountingAndHandshake } from "./wire-accounting.js";
 
 export const WIRE_CHUNK_BYTES = Number(DEDICATED_NODE_CONFIG?.wireChunkBytes) || 16384;
 export const PRICE_PER_PIECE = Number(DEDICATED_NODE_CONFIG?.pricePerPieceXno) || 0.0000000001;
@@ -12,15 +13,21 @@ export const PRICE_PER_PIECE = Number(DEDICATED_NODE_CONFIG?.pricePerPieceXno) |
 const DEFAULT_FALLBACK_TRACKERS = [
   "ws://localhost:8000",
   "wss://tracker.openwebtorrent.com",
-  "wss://tracker.btorrent.xyz",
   "wss://tracker.webtorrent.dev",
   "wss://tracker.files.fm:7073/announce"
 ];
 
+const DEFAULT_ICE_SERVERS = [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+  { urls: "stun:global.stun.twilio.com:3478" }
+];
+
 function buildActiveTrackers() {
-  const configured = Array.isArray(P2P_CONFIG?.trackers) && P2P_CONFIG.trackers.length > 0
-    ? P2P_CONFIG.trackers
-    : DEFAULT_FALLBACK_TRACKERS;
+  const configured =
+    Array.isArray(P2P_CONFIG?.trackers) && P2P_CONFIG.trackers.length > 0
+      ? P2P_CONFIG.trackers.filter((u) => !/tracker\.btorrent\.xyz/i.test(String(u)))
+      : DEFAULT_FALLBACK_TRACKERS;
 
   const dedicatedUrl =
     DEDICATED_NODE_CONFIG?.enabled && DEDICATED_NODE_CONFIG?.trackerWsUrl
@@ -37,7 +44,7 @@ export const VIDEO_FILE_REGEX = /\.(mp4|webm|mkv|m4v|ogg|mov)$/i;
 const BTIH_HEX_REGEX = /xt=urn:btih:([a-f0-9]{40})/i;
 const HEX_40_REGEX = /^[a-f0-9]{40}$/i;
 
-function extractNormalizedInfoHash(magnetOrHash) {
+export function extractNormalizedInfoHash(magnetOrHash) {
   const str = String(magnetOrHash || "").trim();
   if (!str) return "";
   if (HEX_40_REGEX.test(str)) return str.toLowerCase();
@@ -55,6 +62,16 @@ if (typeof window !== "undefined") {
   window.torrentPeerWallets = torrentPeerRegistry;
 }
 
+function attachPtqviWireOnce(torrent) {
+  if (!torrent || torrent.destroyed || torrent._ptqviWireBound) return;
+  torrent._ptqviWireBound = true;
+  try {
+    bindWireAccountingAndHandshake(torrent);
+  } catch (err) {
+    NanFlixP2PLog.warn("No se pudo adjuntar extensión BEP-10 al torrent:", err?.message || err);
+  }
+}
+
 export function getOrCreateTorrentClient() {
   if (typeof window === "undefined") return null;
 
@@ -62,6 +79,9 @@ export function getOrCreateTorrentClient() {
   if (existing && !existing.destroyed) {
     window.nanflixTorrentClient = existing;
     window.wtClient = existing;
+    if (Array.isArray(existing.torrents)) {
+      existing.torrents.forEach(attachPtqviWireOnce);
+    }
     return existing;
   }
 
@@ -74,10 +94,23 @@ export function getOrCreateTorrentClient() {
     return null;
   }
 
+  const iceServers =
+    Array.isArray(DEDICATED_NODE_CONFIG?.iceServers) && DEDICATED_NODE_CONFIG.iceServers.length > 0
+      ? DEDICATED_NODE_CONFIG.iceServers
+      : Array.isArray(P2P_CONFIG?.iceServers) && P2P_CONFIG.iceServers.length > 0
+        ? P2P_CONFIG.iceServers
+        : DEFAULT_ICE_SERVERS;
+
   const client = new window.WebTorrent({
     tracker: {
-      announce: ACTIVE_TRACKERS
+      announce: ACTIVE_TRACKERS,
+      rtcConfig: { iceServers }
     }
+  });
+
+  // Garantiza que TODO torrent añadido o sembrado (creador o espectador) anuncie PGP + XNO
+  client.on("torrent", (torrent) => {
+    attachPtqviWireOnce(torrent);
   });
 
   client.on("error", (err) => {
@@ -95,10 +128,13 @@ export function getActiveTorrent(magnetOrHash) {
   if (!client || !magnetOrHash) return null;
 
   const direct = client.get(magnetOrHash);
-  if (direct) return direct;
+  if (direct && !direct.destroyed) return direct;
 
   const hash = extractNormalizedInfoHash(magnetOrHash);
-  return hash ? client.get(hash) || null : null;
+  if (!hash) return null;
+
+  const byHash = client.get(hash);
+  return byHash && !byHash.destroyed ? byHash : null;
 }
 
 export function removeTorrentByMagnet(magnetOrHash, { destroyStore = false } = {}) {
@@ -114,7 +150,7 @@ export function removeTorrentByMagnet(magnetOrHash, { destroyStore = false } = {
     torrentPeerRegistry.delete(hash);
   }
 
-  if (!existing) return false;
+  if (!existing || existing.destroyed) return false;
 
   try {
     client.remove(existing, { destroyStore }, (err) => {

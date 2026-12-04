@@ -1,6 +1,6 @@
 /* ========================================================================
    NANFLIX // 35MM — TAQUILLA NANO (XNO / CHK) ON-CHAIN, LIBRO MAYOR Y CABINA P2P
-   ubicacion: D:\xampp\htdocs\nanflix\js\taquilla.js (NO BORRAR)
+   ubicacion: js/taquilla.js
    ======================================================================== */
 
 import { DEDICATED_NODE_CONFIG, NANO_CONFIG, CHK_CONFIG } from "./constants.js";
@@ -19,12 +19,14 @@ import {
 import { apiSyncGamification } from "./sheets-api.js";
 import { setBoothSeedingState } from "../webtorrent/torrent-control.js";
 
-const MIN_OPERABLE_XNO = NANO_CONFIG.minChainTxXno || 0.0000000001; // 1 CHK (10^-10 XNO)
-const MIN_RECEIVABLE_RAW = NANO_CONFIG.minReceivableRaw || "100000000000000000000"; // 1 CHK en raw
-const RPC_STORAGE_KEY = NANO_CONFIG.rpcStorageKey || "nanflix_35mm_custom_rpc_v1";
-const LOGICAL_RPC_ERROR_REGEX = /bad account|invalid block|insufficient balance|unreceivable|old block|fork/i;
+const MIN_OPERABLE_XNO = NANO_CONFIG?.minChainTxXno || 0.0000000001; // 1 CHK (10^-10 XNO)
+const MIN_RECEIVABLE_RAW = NANO_CONFIG?.minReceivableRaw || "100000000000000000000"; // 1 CHK en raw
+const RPC_STORAGE_KEY = NANO_CONFIG?.rpcStorageKey || "nanflix_35mm_custom_rpc_v1";
+const LOGICAL_RPC_ERROR_REGEX =
+  /bad account|invalid block|insufficient balance|unreceivable|old block|fork/i;
 const HEX_64_REGEX = /^[0-9A-F]{64}$/;
 const WIRE_CHUNK_BYTES_BOOTH = 16384; // 16 KB = 1 CHK
+const RATE_LIMIT_COOLDOWN_MS = 60000;
 
 let boothMonitorId = null;
 let boothTicksSinceSync = 0;
@@ -35,6 +37,7 @@ let lastSyncedSheetsBalance = null;
 let lastSyncedSheetsAddress = "";
 let copyNoticeTimerId = null;
 const recordedBoothTxHashes = new Set();
+const rateLimitedEndpoints = new Map();
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -55,7 +58,7 @@ function isLocalEndpoint(url) {
 }
 
 /* ------------------------------------------------------------------------
-1. GESTIÓN DE API RPC PERSONALIZADA (rpc.nano.to + NODOS PROPIOS)
+   1. GESTIÓN DE API RPC PERSONALIZADA (rpc.nano.to + NODOS PROPIOS)
    ------------------------------------------------------------------------ */
 
 export function getCustomRpcConfig() {
@@ -82,6 +85,8 @@ export function saveCustomRpcConfig({ primaryUrl = "", apiKey = "" } = {}) {
     RPC_STORAGE_KEY,
     JSON.stringify({ primaryUrl: cleanUrl, apiKey: cleanKey })
   );
+
+  rateLimitedEndpoints.clear();
 
   console.info(
     `[NANFLIX RPC] Configuración guardada | Primario: ${cleanUrl || "Por defecto"} | API Key: ${cleanKey ? "ACTIVA" : "NO"}`
@@ -114,7 +119,11 @@ export async function callNanoRpc(payload, { overrideEndpoint = "", overrideApiK
   const custom = getCustomRpcConfig();
   const activeApiKey = String(overrideApiKey || custom.apiKey || "").trim();
   const cleanOverride = String(overrideEndpoint || "").trim();
-  const endpoints = cleanOverride ? [cleanOverride] : getOrderedRpcEndpoints();
+  const allEndpoints = cleanOverride ? [cleanOverride] : getOrderedRpcEndpoints();
+  const now = Date.now();
+
+  const available = allEndpoints.filter((ep) => (rateLimitedEndpoints.get(ep) || 0) <= now);
+  const endpoints = available.length > 0 ? available : allEndpoints;
 
   for (const endpoint of endpoints) {
     const isLocal = isLocalEndpoint(endpoint);
@@ -145,7 +154,9 @@ export async function callNanoRpc(payload, { overrideEndpoint = "", overrideApiK
       clearTimeout(timeout);
 
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status} en ${endpoint}`);
+        const httpErr = new Error(`HTTP ${response.status} en ${endpoint}`);
+        httpErr.statusCode = response.status;
+        throw httpErr;
       }
 
       const data = await response.json();
@@ -156,13 +167,30 @@ export async function callNanoRpc(payload, { overrideEndpoint = "", overrideApiK
         }
         throw rpcErr;
       }
+
+      rateLimitedEndpoints.delete(endpoint);
       return data;
     } catch (err) {
       clearTimeout(timeout);
       lastError = err;
       if (err?.isLogical) break;
+
+      if (err?.statusCode === 429 || /HTTP 429/i.test(err?.message || "")) {
+        const wasActive = (rateLimitedEndpoints.get(endpoint) || 0) <= Date.now();
+        rateLimitedEndpoints.set(endpoint, Date.now() + RATE_LIMIT_COOLDOWN_MS);
+        if (wasActive && !isLocal) {
+          console.warn(
+            `[NANFLIX RPC] Rate-limit 429 en ${endpoint}. Enfriando 60s y usando respaldo...`
+          );
+        }
+        continue;
+      }
+
       if (!isLocal) {
-        console.warn(`[NANFLIX RPC] Nodo ${endpoint} no disponible, probando siguiente...`, err.message);
+        console.warn(
+          `[NANFLIX RPC] Nodo ${endpoint} no disponible, probando siguiente...`,
+          err.message
+        );
       }
     }
   }
@@ -226,7 +254,6 @@ export async function syncOnChainNanoBalance({ silent = false } = {}) {
     const prevFrontier = state.onChainFrontier || lastRecordedFrontier || "";
     let newlyPocketedHashes = [];
 
-    // 1. Si el usuario tiene billetera soberana local (nano.js), embolsar bloques pendientes
     if (
       state.identity.mode === "advanced" &&
       state.identity.sovereign?.nanoSeed &&
@@ -238,15 +265,17 @@ export async function syncOnChainNanoBalance({ silent = false } = {}) {
           address
         );
         if (Array.isArray(pocketRes?.hashes) && pocketRes.hashes.length > 0) {
-          newlyPocketedHashes = pocketRes.hashes.map(h => String(h).toUpperCase());
-          await new Promise(r => setTimeout(r, 450));
+          newlyPocketedHashes = pocketRes.hashes.map((h) => String(h).toUpperCase());
+          await new Promise((r) => setTimeout(r, 450));
         }
       } catch (pocketErr) {
-        console.warn("[NANFLIX XNO] No se pudieron embolsar bloques pendientes automáticamente:", pocketErr);
+        console.warn(
+          "[NANFLIX XNO] No se pudieron embolsar bloques pendientes automáticamente:",
+          pocketErr
+        );
       }
     }
 
-    // 2. Consultar estado real de la cuenta y depósitos por embolsar
     const [infoRes, pendingRes] = await Promise.all([
       callNanoRpc({
         action: "account_info",
@@ -256,9 +285,10 @@ export async function syncOnChainNanoBalance({ silent = false } = {}) {
       fetchReceivableBlocks(address)
     ]);
 
-    const confirmedOnChainXno = infoRes.error === "Account not found"
-      ? 0
-      : roundXno(rawToXno(infoRes.balance || "0", 10), 10);
+    const confirmedOnChainXno =
+      infoRes.error === "Account not found"
+        ? 0
+        : roundXno(rawToXno(infoRes.balance || "0", 10), 10);
 
     const effectiveBalanceXno = roundXno(
       Math.max(0, confirmedOnChainXno - inFlightSessionSpent),
@@ -281,17 +311,16 @@ export async function syncOnChainNanoBalance({ silent = false } = {}) {
       balanceXno: effectiveBalanceXno,
       pendingXno,
       frontier: currentFrontier,
-      representative: infoRes.representative || NANO_CONFIG.defaultRepresentative
+      representative: infoRes.representative || NANO_CONFIG?.defaultRepresentative || ""
     });
 
     updateBalancesUI();
 
-    // 3. Registrar en el Libro Mayor solo depósitos nuevos no contabilizados previamente en Cabina
     const delta = roundXno(effectiveBalanceXno - prevEffectiveBalance, 10);
     const frontierChanged = Boolean(currentFrontier && currentFrontier !== prevFrontier);
     const alreadyLoggedInBooth =
       (currentFrontier && recordedBoothTxHashes.has(currentFrontier)) ||
-      newlyPocketedHashes.some(h => recordedBoothTxHashes.has(h));
+      newlyPocketedHashes.some((h) => recordedBoothTxHashes.has(h));
 
     if (delta >= MIN_OPERABLE_XNO && frontierChanged && !alreadyLoggedInBooth) {
       lastRecordedFrontier = currentFrontier;
@@ -305,19 +334,18 @@ export async function syncOnChainNanoBalance({ silent = false } = {}) {
       lastRecordedFrontier = currentFrontier;
     }
 
-    // 4. Sincronizar con Google Sheets solo si cambió el saldo confirmado real
-    if (delta === 0 && lastSyncedSheetsAddress !== address && lastSyncedSheetsBalance === null) {
+    if (lastSyncedSheetsAddress !== address) {
       lastSyncedSheetsAddress = address;
       lastSyncedSheetsBalance = confirmedOnChainXno;
-    }
+    } else {
+      const sheetsDelta =
+        lastSyncedSheetsBalance !== null
+          ? roundXno(confirmedOnChainXno - lastSyncedSheetsBalance, 10)
+          : delta;
 
-    const sheetsDelta =
-      lastSyncedSheetsAddress === address && lastSyncedSheetsBalance !== null
-        ? roundXno(confirmedOnChainXno - lastSyncedSheetsBalance, 10)
-        : delta;
-
-    if (sheetsDelta !== 0) {
-      syncBalanceWithSheets(confirmedOnChainXno);
+      if (sheetsDelta !== 0) {
+        syncBalanceWithSheets(confirmedOnChainXno);
+      }
     }
 
     console.info(
@@ -358,19 +386,19 @@ function syncBalanceWithSheets(explicitConfirmedBalance = null) {
   };
 
   apiSyncGamification(credentials, targetBalance, state.gamification)
-    .then(res => {
+    .then((res) => {
       if (res?.ok !== false) {
         lastSyncedSheetsAddress = targetAddress;
         lastSyncedSheetsBalance = targetBalance;
       }
     })
-    .catch(err => {
+    .catch((err) => {
       console.warn("[NANFLIX TAQUILLA] Sincronización remota diferida:", err.message || err);
     });
 }
 
 /* ------------------------------------------------------------------------
-2. ENTREGA DE RECIBO BEP-10 (NANO_PAYMENT_RECEIPT) A NODOS SEEDER / PTQVI
+   2. ENTREGA DE RECIBO BEP-10 (NANO_PAYMENT_RECEIPT) A NODOS SEEDER / PTQVI
    ------------------------------------------------------------------------ */
 
 export function notifyPeerPaymentReceipt({
@@ -389,12 +417,13 @@ export function notifyPeerPaymentReceipt({
     return false;
   }
 
-  const registry = window.torrentPeerWallets;
+  const registry = typeof window !== "undefined" ? window.torrentPeerWallets : null;
   if (!(registry instanceof Map)) return false;
 
-  const candidateMaps = cleanInfoHash && registry.has(cleanInfoHash)
-    ? [[cleanInfoHash, registry.get(cleanInfoHash)]]
-    : Array.from(registry.entries());
+  const candidateMaps =
+    cleanInfoHash && registry.has(cleanInfoHash)
+      ? [[cleanInfoHash, registry.get(cleanInfoHash)]]
+      : Array.from(registry.entries());
 
   let sent = false;
 
@@ -404,8 +433,7 @@ export function notifyPeerPaymentReceipt({
       if (!entry) continue;
       const entryWallet = String(entry.wallet || "").trim().toLowerCase();
       const matchesPeer =
-        (cleanPeerId && key === cleanPeerId) ||
-        (entryWallet && entryWallet === cleanWallet);
+        (cleanPeerId && key === cleanPeerId) || (entryWallet && entryWallet === cleanWallet);
 
       if (matchesPeer && typeof entry.wire?.nanflixSendPaymentReceipt === "function") {
         const ok = entry.wire.nanflixSendPaymentReceipt({
@@ -423,7 +451,7 @@ export function notifyPeerPaymentReceipt({
 }
 
 /* ------------------------------------------------------------------------
-3. INTERFAZ DE BALANCES (CHK + XNO) Y LIBRO MAYOR DE AUDITORÍA
+   3. INTERFAZ DE BALANCES (CHK + XNO) Y LIBRO MAYOR DE AUDITORÍA
    ------------------------------------------------------------------------ */
 
 export function updateBalancesUI() {
@@ -431,7 +459,7 @@ export function updateBalancesUI() {
   const formattedHeader = formatChk(balanceChk, { compact: true });
   const formattedFull = formatChkWithXno(state.balance, { compactChk: false });
   const boothFormatted = formatChkWithXno(state.boothEarned, { compactChk: true });
-  const rateSpec = `1 ${CHK_CONFIG?.symbol || "CHK"} = ${CHK_CONFIG?.xnoPerChk ?? 0.0000000001} ${NANO_CONFIG.currency}`;
+  const rateSpec = `1 ${CHK_CONFIG?.symbol || "CHK"} = ${CHK_CONFIG?.xnoPerChk ?? 0.0000000001} ${NANO_CONFIG?.currency || "XNO"}`;
 
   const headerEl = $("headerBalance");
   const headerXnoEl = $("headerBalanceXno");
@@ -449,9 +477,10 @@ export function updateBalancesUI() {
   }
   if (modalEl) {
     const pendingChk = xnoToChk(state.pendingReceivable);
-    modalEl.innerHTML = state.pendingReceivable > 0
-      ? `${renderChkIconSvg(18)} ${formattedFull} (+${formatChk(pendingChk, { compact: true })} PEND.)`
-      : `${renderChkIconSvg(18)} ${formattedFull}`;
+    modalEl.innerHTML =
+      state.pendingReceivable > 0
+        ? `${renderChkIconSvg(18)} ${formattedFull} (+${formatChk(pendingChk, { compact: true })} PEND.)`
+        : `${renderChkIconSvg(18)} ${formattedFull}`;
   }
   if (boothEarnedEl) boothEarnedEl.textContent = boothFormatted;
   if (cabinaEarnedEl) cabinaEarnedEl.textContent = boothFormatted;
@@ -468,14 +497,18 @@ export function updateBalancesUI() {
 
 export function hydrateCustomRpcFormUI() {
   const custom = getCustomRpcConfig();
+  const defaultRpc =
+    (Array.isArray(NANO_CONFIG?.rpcEndpoints) && NANO_CONFIG.rpcEndpoints[0]) ||
+    DEDICATED_NODE_CONFIG?.nanoRpcPrimary ||
+    "https://rpc.nano.to";
   const urlInput = $("customRpcUrlInput");
   const keyInput = $("customRpcApiKeyInput");
   const statusEl = $("customRpcStatusText");
 
-  if (urlInput) urlInput.value = custom.primaryUrl || NANO_CONFIG.rpcEndpoints[0] || "";
+  if (urlInput) urlInput.value = custom.primaryUrl || defaultRpc;
   if (keyInput) keyInput.value = custom.apiKey || "";
   if (statusEl) {
-    const activeNode = custom.primaryUrl || NANO_CONFIG.rpcEndpoints[0] || "https://rpc.nano.to";
+    const activeNode = custom.primaryUrl || defaultRpc;
     const originTag = custom.primaryUrl ? "" : " (POR DEFECTO)";
     statusEl.textContent = `RPC ACTIVO: ${activeNode}${originTag}${custom.apiKey ? " · API KEY CARGADA" : ""}`;
   }
@@ -483,7 +516,7 @@ export function hydrateCustomRpcFormUI() {
 
 export function addLedgerEntry(label, amount, type = "in", txHash = "") {
   const cleanHash = String(txHash || "").trim().toUpperCase();
-  if (cleanHash && state.ledger.some(item => item.txHash === cleanHash && item.type === type)) {
+  if (cleanHash && state.ledger.some((item) => item.txHash === cleanHash && item.type === type)) {
     return;
   }
 
@@ -526,10 +559,11 @@ export function renderLedger() {
     return;
   }
 
-  list.innerHTML = state.ledger.map(entry => {
-    const isIncoming = entry.type === "in";
-    const hashTag = entry.txHash ? ` [${escapeHtml(entry.txHash.slice(0, 8))}...]` : "";
-    return `
+  list.innerHTML = state.ledger
+    .map((entry) => {
+      const isIncoming = entry.type === "in";
+      const hashTag = entry.txHash ? ` [${escapeHtml(entry.txHash.slice(0, 8))}...]` : "";
+      return `
       <div class="xno-ticket ticket-full ${isIncoming ? "xno-ticket--gold" : ""}" title="${escapeHtml(entry.txHash || entry.date || "")}">
         <div class="xno-ticket__body ticket-body-full" style="flex-direction:row; justify-content:space-between; align-items:center;">
           <span class="ticket-kicker">${escapeHtml(entry.label)}${hashTag}</span>
@@ -538,17 +572,20 @@ export function renderLedger() {
         <div class="xno-ticket__stub xno-ticket__stub--chk"><span>${escapeHtml(chkCode)}</span></div>
       </div>
     `;
-  }).join("");
+    })
+    .join("");
 }
 
 /* ------------------------------------------------------------------------
-4. RECARGA REAL DE BILLETERA (DEPÓSITO XNO / CHK + VERIFICACIÓN RPC)
+   4. RECARGA REAL DE BILLETERA (DEPÓSITO XNO / CHK + VERIFICACIÓN RPC)
    ------------------------------------------------------------------------ */
 
 export async function requestRealTopUp(suggestedAmount = 0) {
   const addr = state.identity?.activeNanoAddress;
   if (!addr || !isValidNanoAddress(addr)) {
-    alert("Activa primero tu billetera Nano en [07] PERFIL & CREDENCIALES para recibir fondos reales.");
+    alert(
+      "Activa primero tu billetera Nano en [07] PERFIL & CREDENCIALES para recibir fondos reales."
+    );
     return;
   }
 
@@ -558,9 +595,8 @@ export async function requestRealTopUp(suggestedAmount = 0) {
   const labelEl = $("modalWalletAddressLabel");
   if (labelEl) {
     if (copyNoticeTimerId !== null) clearTimeout(copyNoticeTimerId);
-    const chkText = suggestedAmount > 0
-      ? ` (${formatChk(xnoToChk(suggestedAmount), { compact: true })})`
-      : "";
+    const chkText =
+      suggestedAmount > 0 ? ` (${formatChk(xnoToChk(suggestedAmount), { compact: true })})` : "";
     labelEl.textContent = `✔ DIRECCIÓN COPIADA — ENVÍA ${suggestedAmount > 0 ? `${suggestedAmount} XNO${chkText}` : "XNO"} Y PULSA VERIFICAR`;
     copyNoticeTimerId = setTimeout(() => {
       copyNoticeTimerId = null;
@@ -588,6 +624,11 @@ export function openTaquilla() {
 }
 
 export function closeTaquilla() {
+  if (copyNoticeTimerId !== null) {
+    clearTimeout(copyNoticeTimerId);
+    copyNoticeTimerId = null;
+  }
+
   const modal = $("taquillaModal");
   if (!modal) return;
 
@@ -596,11 +637,12 @@ export function closeTaquilla() {
 }
 
 /* ------------------------------------------------------------------------
-5. CABINA DE PROYECCIONISTA P2P (SEEDING REAL WEBTORRENT & TELEMETRÍA CHK)
+   5. CABINA DE PROYECCIONISTA P2P (SEEDING REAL WEBTORRENT & TELEMETRÍA CHK)
    ------------------------------------------------------------------------ */
 
 function getLiveBoothSwarmMetrics() {
-  const client = window.nanflixTorrentClient;
+  const client =
+    typeof window !== "undefined" ? window.nanflixTorrentClient || window.wtClient : null;
   const torrents = Array.isArray(client?.torrents) ? client.torrents : [];
 
   let activeTorrents = 0;
@@ -677,7 +719,9 @@ export function refreshBoothTelemetryUI() {
   const dockQualityEl = $("dockStreamQuality");
 
   if (seededEl) {
-    seededEl.textContent = active ? `${metrics.activeTorrents} ROLLOS` : `0 / ${metrics.activeTorrents}`;
+    seededEl.textContent = active
+      ? `${metrics.activeTorrents} ROLLOS`
+      : `0 / ${metrics.activeTorrents}`;
   }
   if (peersEl) {
     peersEl.textContent = `${metrics.totalPeers} PARES`;
@@ -705,7 +749,9 @@ export function toggleBooth(forceState) {
   if (nextState) {
     const addr = state.identity?.activeNanoAddress;
     if (!state.identity?.provisioned || !isValidNanoAddress(addr)) {
-      alert("Activa primero tu credencial y dirección Nano (XNO) en [07] PERFIL para recibir pagos en cabina.");
+      alert(
+        "Activa primero tu credencial y dirección Nano (XNO) en [07] PERFIL para recibir pagos en cabina."
+      );
       return false;
     }
   }
@@ -758,6 +804,7 @@ export function initBoothTicker() {
   stopBoothTicker();
   refreshBoothTelemetryUI();
 
+  const intervalMs = Number(NANO_CONFIG?.settlementIntervalMs) || 10000;
   boothMonitorId = setInterval(() => {
     refreshBoothTelemetryUI();
     if (!state.boothActive) return;
@@ -767,7 +814,7 @@ export function initBoothTicker() {
       boothTicksSinceSync = 0;
       syncOnChainNanoBalance({ silent: true });
     }
-  }, NANO_CONFIG.settlementIntervalMs);
+  }, intervalMs);
 }
 
 export function bindTaquillaEvents() {
@@ -782,7 +829,7 @@ export function bindTaquillaEvents() {
   $("mainToggleBoothBtn")?.addEventListener("click", () => toggleBooth());
   $("syncNanoBalanceBtn")?.addEventListener("click", () => syncOnChainNanoBalance({ silent: false }));
 
-  $("customRpcPresetSelect")?.addEventListener("change", e => {
+  $("customRpcPresetSelect")?.addEventListener("change", (e) => {
     const val = String(e.target.value || "").trim();
     if (val && $("customRpcUrlInput")) {
       $("customRpcUrlInput").value = val;
@@ -807,20 +854,33 @@ export function bindTaquillaEvents() {
     }
   });
 
-  $("taquillaModal")?.addEventListener("click", e => {
+  $("taquillaModal")?.addEventListener("click", (e) => {
     if (e.target === e.currentTarget) {
       closeTaquilla();
     }
   });
 
-  document.addEventListener("nanflix:payment-settled", e => {
+  document.addEventListener("nanflix:payment-settled", (e) => {
     const detail = e?.detail || {};
     if (detail.role === "SEEDER" || detail.recipientWallet) {
       notifyPeerPaymentReceipt(detail);
     }
   });
 
-  document.addEventListener("click", e => {
+  document.addEventListener("nanflix:payment-receipt", (e) => {
+    const detail = e?.detail || {};
+    if (detail.txHash && Number(detail.amountXno) > 0) {
+      addLedgerEntry(
+        `RECIBO NANO P2P (${detail.infoHash ? detail.infoHash.slice(0, 8) : "SWARM"})`,
+        `+${formatChkWithXno(Number(detail.amountXno), { compactChk: true })}`,
+        "in",
+        detail.txHash
+      );
+      syncOnChainNanoBalance({ silent: true });
+    }
+  });
+
+  document.addEventListener("click", (e) => {
     if (e.target.closest("[data-open-taquilla]")) {
       openTaquilla();
       return;
@@ -834,16 +894,17 @@ export function bindTaquillaEvents() {
   });
 }
 
-// Puente global para hooks BEP-10, nano.js y depuración en consola
-window.NanflixTaquilla = Object.freeze({
-  syncOnChainNanoBalance,
-  recordVerifiedBoothPayout,
-  notifyPeerPaymentReceipt,
-  toggleBooth,
-  stopBoothTicker,
-  refreshBoothTelemetryUI,
-  callNanoRpc,
-  getCustomRpcConfig,
-  saveCustomRpcConfig,
-  testCustomRpcEndpoint
-});
+if (typeof window !== "undefined") {
+  window.NanflixTaquilla = Object.freeze({
+    syncOnChainNanoBalance,
+    recordVerifiedBoothPayout,
+    notifyPeerPaymentReceipt,
+    toggleBooth,
+    stopBoothTicker,
+    refreshBoothTelemetryUI,
+    callNanoRpc,
+    getCustomRpcConfig,
+    saveCustomRpcConfig,
+    testCustomRpcEndpoint
+  });
+}

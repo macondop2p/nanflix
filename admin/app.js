@@ -112,6 +112,20 @@ function getFmp4Elements() {
   };
 }
 
+function updateFmp4Progress(ui, percent, label = null) {
+  const safePct = Math.max(0, Math.min(100, Number(percent) || 0));
+  if (ui.progressBar) {
+    if ("value" in ui.progressBar) {
+      ui.progressBar.value = safePct;
+    } else {
+      ui.progressBar.setAttribute("aria-valuenow", String(safePct));
+    }
+  }
+  if (ui.progressText && label !== null) {
+    ui.progressText.textContent = label;
+  }
+}
+
 function cleanupUncommittedSeed() {
   if (fmp4State.seedCommitted) return;
 
@@ -147,8 +161,7 @@ function resetReelFmp4ConverterUI({ discardUncommittedSeed = false } = {}) {
   if (ui.convertBtn) ui.convertBtn.disabled = true;
   if (ui.statusBadge) ui.statusBadge.textContent = "SIN ARCHIVO SELECCIONADO";
   if (ui.progressWrap) ui.progressWrap.hidden = true;
-  if (ui.progressBar) ui.progressBar.style.width = "0%";
-  if (ui.progressText) ui.progressText.textContent = "0%";
+  updateFmp4Progress(ui, 0, "0%");
   if (ui.resultGrid) ui.resultGrid.hidden = true;
 
   emitConsole("debug", "FMP4", "Estado del conversor fMP4 reiniciado.", { discardUncommittedSeed });
@@ -167,7 +180,6 @@ function sanitizeAndAutofillMagnetInput(inputEl) {
     inputEl.value = cleaned;
   }
 
-  // Extraer creator_wallet del magnetURI si el campo de wallet del creador está vacío
   const walletInput = $("reelCreatorWalletInput");
   if (walletInput && !walletInput.value.trim() && cleaned.includes("creator_wallet=")) {
     try {
@@ -176,7 +188,11 @@ function sanitizeAndAutofillMagnetInput(inputEl) {
       const walletParam = (params.get("creator_wallet") || "").trim().toLowerCase();
       if (isValidNanoAddress(walletParam)) {
         walletInput.value = walletParam;
-        emitConsole("debug", "CATALOG", `creatorWallet extraída automáticamente del magnetURI: ${walletParam}`);
+        emitConsole(
+          "debug",
+          "CATALOG",
+          `creatorWallet extraída automáticamente del magnetURI: ${walletParam}`
+        );
       }
     } catch {
       // Ignorar errores de parseo parcial mientras el usuario escribe
@@ -190,7 +206,7 @@ function sanitizeAndAutofillMagnetInput(inputEl) {
 
 function bindNavigationEvents() {
   const tabButtons = document.querySelectorAll(".tab-btn");
-  tabButtons.forEach(btn => {
+  tabButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
       const targetTab = btn.dataset.tab;
       emitConsole("info", "UI-NAV", `Cambio de pestaña activa → "${targetTab}"`);
@@ -215,7 +231,7 @@ function bindCatalogAndModalEvents() {
     openReelModal(-1);
   });
 
-  const closeAndDiscardModal = reason => {
+  const closeAndDiscardModal = (reason) => {
     if (fmp4State.isConverting || fmp4State.isSavingReel) {
       emitConsole(
         "warn",
@@ -233,12 +249,11 @@ function bindCatalogAndModalEvents() {
   $("closeReelModalBtn")?.addEventListener("click", () => closeAndDiscardModal("botón X"));
   $("cancelReelModalBtn")?.addEventListener("click", () => closeAndDiscardModal("cancelar"));
 
-  modal?.addEventListener("cancel", e => {
+  modal?.addEventListener("cancel", (e) => {
     e.preventDefault();
     closeAndDiscardModal("tecla ESC");
   });
 
-  // Salvaguarda si el <dialog> se cierra externamente, sin destruir la siembra si se está guardando
   modal?.addEventListener("close", () => {
     if (!fmp4State.isSavingReel && fmp4State.lastProcessedReelMetrics) {
       resetReelFmp4ConverterUI({ discardUncommittedSeed: !fmp4State.seedCommitted });
@@ -256,11 +271,11 @@ function bindCatalogAndModalEvents() {
     }
   });
 
-  $("reelMagnetInput")?.addEventListener("input", e => {
+  $("reelMagnetInput")?.addEventListener("input", (e) => {
     sanitizeAndAutofillMagnetInput(e.target);
   });
 
-  $("reelCreatorWalletInput")?.addEventListener("input", e => {
+  $("reelCreatorWalletInput")?.addEventListener("input", (e) => {
     const cleaned = String(e.target.value || "").replace(/\s+/g, "").toLowerCase();
     if (e.target.value !== cleaned) {
       e.target.value = cleaned;
@@ -271,7 +286,7 @@ function bindCatalogAndModalEvents() {
     fmp4State.durationManuallyEdited = true;
   });
 
-  $("reelEditorForm")?.addEventListener("submit", async e => {
+  $("reelEditorForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (fmp4State.isConverting || fmp4State.isSavingReel) {
       emitConsole("warn", "CATALOG", "Envío duplicado ignorado: operación en progreso.");
@@ -292,7 +307,6 @@ function bindCatalogAndModalEvents() {
       const saved = await handleSaveReelForm(e, fmp4State.lastProcessedReelMetrics);
 
       if (saved !== false) {
-        // Marcar la siembra como confirmada para que PTQVI pueda replicarla desde RAM
         fmp4State.seedCommitted = true;
         if (!modal?.open) {
           resetReelFmp4ConverterUI({ discardUncommittedSeed: false });
@@ -310,7 +324,7 @@ function bindCatalogAndModalEvents() {
     handleInspectModalMagnet();
   });
 
-  $("reelsVisualList")?.addEventListener("click", e => {
+  $("reelsVisualList")?.addEventListener("click", (e) => {
     const actionBtn = e.target.closest("[data-action]");
     if (actionBtn) {
       emitConsole("debug", "CATALOG", `Acción de tarjeta: "${actionBtn.dataset.action}"`, {
@@ -407,8 +421,7 @@ async function handleConvertVideoToFmp4(convertBtn) {
   convertBtn.disabled = true;
 
   if (ui.progressWrap) ui.progressWrap.hidden = false;
-  if (ui.progressBar) ui.progressBar.style.width = "2%";
-  if (ui.progressText) ui.progressText.textContent = "Iniciando fragmentación fMP4...";
+  updateFmp4Progress(ui, 2, "Iniciando fragmentación fMP4...");
   if (ui.resultGrid) ui.resultGrid.hidden = true;
   if (ui.statusBadge) ui.statusBadge.textContent = "PROCESANDO fMP4...";
 
@@ -430,8 +443,7 @@ async function handleConvertVideoToFmp4(convertBtn) {
       pricePerChunkXno: ratePerChunk,
       durationMinutes: manualDuration,
       onProgress: ({ percent, label }) => {
-        if (ui.progressBar) ui.progressBar.style.width = `${percent}%`;
-        if (ui.progressText) ui.progressText.textContent = label;
+        updateFmp4Progress(ui, percent, label);
 
         if (!label.startsWith("Fragmentando fMP4") && label !== lastLoggedStep) {
           lastLoggedStep = label;
@@ -484,7 +496,7 @@ async function handleConvertVideoToFmp4(convertBtn) {
     );
   } catch (err) {
     if (ui.progressWrap) ui.progressWrap.hidden = true;
-    if (ui.progressBar) ui.progressBar.style.width = "0%";
+    updateFmp4Progress(ui, 0, "0%");
     if (ui.statusBadge) ui.statusBadge.textContent = "⛔ ERROR DE CONVERSIÓN";
     logCabinet("FMP4", `ERROR convirtiendo rollo a fMP4: ${err.message}`, {
       level: "error",
@@ -501,13 +513,13 @@ function bindReelFmp4ConverterEvents() {
   if (fmp4State.eventsBound) return;
   fmp4State.eventsBound = true;
 
-  document.addEventListener("change", evt => {
+  document.addEventListener("change", (evt) => {
     if (evt.target?.id === "reelVideoFileInput") {
       handleRawVideoSelection(evt.target.files?.[0] || null);
     }
   });
 
-  document.addEventListener("click", evt => {
+  document.addEventListener("click", (evt) => {
     const convertBtn = evt.target?.closest("#convertReelToFmp4Btn");
     if (convertBtn) {
       handleConvertVideoToFmp4(convertBtn);
@@ -521,7 +533,12 @@ async function refreshAdminNanoBalanceUI() {
   const balanceBadge = $("adminNanoBalanceDisplay");
   const walletPill = $("adminActiveWalletPill");
   const unlocked = isAdminWalletUnlocked();
-  const savedAddr = localStorage.getItem("nanflix_admin_nano_addr") || $("theaterWalletInput")?.value.trim() || "";
+  const rawAddr =
+    sessionStorage.getItem("nanflix_admin_nano_addr") ||
+    localStorage.getItem("nanflix_admin_nano_addr") ||
+    $("theaterWalletInput")?.value.trim() ||
+    "";
+  const savedAddr = isValidNanoAddress(rawAddr) ? rawAddr.toLowerCase() : "";
 
   if (walletPill) {
     if (unlocked && savedAddr) {
@@ -560,20 +577,23 @@ function bindSettingsEvents() {
     "nanoToApiKeyInput"
   ];
 
-  credentialInputs.forEach(id => {
+  credentialInputs.forEach((id) => {
     $(id)?.addEventListener("input", () => {
       updateTopbarHealthPills();
       persistSessionSecretsIfEnabled();
     });
   });
 
-  $("rememberInSessionCheck")?.addEventListener("change", e => {
-    emitConsole("info", "SECURITY", `Persistencia de secretos en sessionStorage: ${e.target.checked}`);
+  $("rememberInSessionCheck")?.addEventListener("change", (e) => {
+    emitConsole(
+      "info",
+      "SECURITY",
+      `Persistencia de secretos en sessionStorage: ${e.target.checked}`
+    );
     persistSessionSecretsIfEnabled();
   });
 
-  // Preset RPC Nano (nano.to / Puente PTQVI / personalizado)
-  $("nanoRpcPresetSelect")?.addEventListener("change", e => {
+  $("nanoRpcPresetSelect")?.addEventListener("change", (e) => {
     const selectedUrl = String(e.target.value || "").trim();
     const urlInput = $("nanoRpcUrlInput");
     if (selectedUrl === "custom") {
@@ -584,11 +604,13 @@ function bindSettingsEvents() {
     emitConsole("info", "NANO-RPC", `Preset RPC seleccionado → ${selectedUrl}`);
   });
 
-  // Desbloqueo / bloqueo / consulta de balance de Billetera Operativa Nano del Admin
   $("unlockAdminNanoWalletBtn")?.addEventListener("click", async () => {
     const secretVal = $("adminNanoSecretInput")?.value.trim() || "";
     const keyType = $("adminNanoKeyTypeSelect")?.value || "seed";
-    const accountIndex = Math.max(0, parseInt($("adminNanoAccountIndexInput")?.value || "0", 10) || 0);
+    const accountIndex = Math.max(
+      0,
+      parseInt($("adminNanoAccountIndexInput")?.value || "0", 10) || 0
+    );
 
     try {
       const { address } = unlockAdminNanoWalletInSession(secretVal, accountIndex, { keyType });
@@ -611,7 +633,7 @@ function bindSettingsEvents() {
     refreshAdminNanoBalanceUI();
   });
 
-  $("importPgpFileInput")?.addEventListener("change", async e => {
+  $("importPgpFileInput")?.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
@@ -633,7 +655,7 @@ function bindSettingsEvents() {
     }
   });
 
-  document.querySelectorAll("[data-toggle-pass]").forEach(btn => {
+  document.querySelectorAll("[data-toggle-pass]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = $(btn.dataset.togglePass);
       if (target) target.type = target.type === "password" ? "text" : "password";
@@ -652,9 +674,18 @@ function bindSettingsEvents() {
   });
 
   $("clearSecretsBtn")?.addEventListener("click", () => {
-    emitConsole("warn", "SECURITY", "Limpiando secretos, API Keys y llaves PGP/Nano de memoria/sesión.");
+    emitConsole(
+      "warn",
+      "SECURITY",
+      "Limpiando secretos, API Keys y llaves PGP/Nano de memoria/sesión."
+    );
+    lockAdminNanoWalletSession();
     clearSessionSecrets();
     updateTopbarHealthPills();
+    refreshAdminNanoBalanceUI();
+  });
+
+  document.addEventListener("nanflix:secrets-cleared", () => {
     refreshAdminNanoBalanceUI();
   });
 
@@ -701,7 +732,7 @@ window.NanflixAdmin = Object.freeze({
     return {
       active: !client.destroyed,
       peerId: client.peerId,
-      torrents: client.torrents.map(t => ({
+      torrents: client.torrents.map((t) => ({
         name: t.name,
         infoHash: t.infoHash,
         peers: t.numPeers,
@@ -742,7 +773,11 @@ function initAdminApp() {
     refreshAdminNanoBalanceUI();
 
     const elapsedMs = (performance.now() - bootStart).toFixed(1);
-    emitConsole("info", "BOOT", `Cabina operativa en ${elapsedMs} ms. API disponible en window.NanflixAdmin.`);
+    emitConsole(
+      "info",
+      "BOOT",
+      `Cabina operativa en ${elapsedMs} ms. API disponible en window.NanflixAdmin.`
+    );
   } catch (err) {
     logCabinet("BOOT", `ERROR CRÍTICO DE ARRANQUE: ${err.message}`, {
       level: "error",

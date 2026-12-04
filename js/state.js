@@ -17,13 +17,36 @@ function roundExactXno(val, decimals = 10) {
   return Number.isFinite(num) ? Number(num.toFixed(decimals)) : 0;
 }
 
+function normalizeNano(raw) {
+  const clean = String(raw || "").trim();
+  if (!clean) return "";
+  return clean.toLowerCase().replace(/^xrb_/, "nano_");
+}
+
+function normalizeFingerprint(raw) {
+  return String(raw || "")
+    .replace(/\s+/g, "")
+    .toUpperCase();
+}
+
+function mergeDefined(target, patch) {
+  if (!patch || typeof patch !== "object") return { ...target };
+  const out = { ...target };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v !== undefined && v !== null) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 export const state = {
   // Economía Nano (XNO / CHK) on-chain + balance sincronizado (10 decimales = 1 CHK)
   balance: 0,
   pendingReceivable: 0,
   reservedEscrowXno: 0,
   chainFrontier: "",
-  onChainFrontier: "", // Alias sincronizado para taquilla.js
+  onChainFrontier: "",
   chainRepresentative: "",
   lastChainSync: null,
 
@@ -72,16 +95,16 @@ export const state = {
     sovereignGenerated: false,
     sovereignLinked: false,
     lastBindingCertificate: "",
-    unlockedSeed: "", // Semilla activa en RAM para firma de bloques SEND/RECEIVE
+    unlockedSeed: "", // Semilla activa solo en RAM
     sovereign: {
       alias: "",
       pgpFingerprint: "",
       pgpShort: "",
       pgpPublicKey: "",
-      pgpPrivateKey: "", // Armored cifrada con passphrase del usuario
+      pgpPrivateKey: "",
       nanoAddress: "",
-      nanoSeed: "",      // 64-hex o 128-hex Ed25519
-      nanoMnemonic: ""   // Frase mnemónica de respaldo de 24 palabras
+      nanoSeed: "",
+      nanoMnemonic: ""
     }
   }
 };
@@ -116,7 +139,6 @@ export function clearSessionStorage() {
  */
 export function saveSessionToStorage() {
   try {
-    // No persistimos unlockedSeed duplicado ni el escrow temporal de una sala abierta
     const { unlockedSeed: _omitRamSeed, ...persistedIdentity } = state.identity;
 
     const snapshot = {
@@ -127,7 +149,7 @@ export function saveSessionToStorage() {
       chainRepresentative: state.chainRepresentative,
       lastChainSync: state.lastChainSync,
       boothEarned: roundExactXno(state.boothEarned, 10),
-      ledger: state.ledger.slice(0, 50),
+      ledger: Array.isArray(state.ledger) ? state.ledger.slice(0, 50) : [],
       gamification: state.gamification,
       identity: persistedIdentity,
       savedAt: new Date().toISOString()
@@ -152,7 +174,9 @@ export function loadSessionFromStorage() {
     const saved = JSON.parse(raw);
 
     if (isLegacySimulatedIdentity(saved.identity)) {
-      console.warn("[NANFLIX STORAGE] Sesión de simulación heredada detectada; purgando almacenamiento local.");
+      console.warn(
+        "[NANFLIX STORAGE] Sesión de simulación heredada detectada; purgando almacenamiento local."
+      );
       clearSessionStorage();
       return false;
     }
@@ -180,24 +204,25 @@ export function loadSessionFromStorage() {
       state.ledger = saved.ledger;
     }
     if (saved.gamification) {
-      state.gamification = { ...state.gamification, ...saved.gamification };
+      state.gamification = mergeDefined(state.gamification, saved.gamification);
     }
     if (saved.identity) {
+      const mergedSovereign = mergeDefined(state.identity.sovereign, saved.identity.sovereign);
       state.identity = {
-        ...state.identity,
-        ...saved.identity,
+        ...mergeDefined(state.identity, saved.identity),
         sovereign: {
-          ...state.identity.sovereign,
-          ...(saved.identity.sovereign || {})
+          ...mergedSovereign,
+          nanoAddress: normalizeNano(mergedSovereign.nanoAddress),
+          pgpFingerprint: normalizeFingerprint(mergedSovereign.pgpFingerprint)
         }
       };
 
-      const hasValidAddr = Boolean(
-        state.identity.activeNanoAddress && isValidNanoAddress(state.identity.activeNanoAddress)
-      );
+      const normalizedActiveNano = normalizeNano(state.identity.activeNanoAddress);
+      const hasValidAddr = Boolean(normalizedActiveNano && isValidNanoAddress(normalizedActiveNano));
+      state.identity.activeNanoAddress = normalizedActiveNano;
+      state.identity.activePgpFingerprint = normalizeFingerprint(state.identity.activePgpFingerprint);
       state.identity.provisioned = hasValidAddr;
 
-      // Hidratar semilla activa en RAM si la bóveda soberana está vinculada
       if (state.identity.mode === "advanced" && state.identity.sovereign?.nanoSeed) {
         state.identity.unlockedSeed = state.identity.sovereign.nanoSeed;
       }
@@ -248,28 +273,37 @@ export function applyOnChainAccountState({
  */
 export function applyRemoteSessionPayload(res) {
   if (!res || !res.ok) {
-    console.debug("[NANFLIX STATE] Payload remoto inválido u offline; se conserva el estado local.");
+    console.debug(
+      "[NANFLIX STATE] Payload remoto inválido u offline; se conserva el estado local."
+    );
     return false;
   }
 
   if (res.identity) {
-    const incomingNano = String(res.identity.nanoAddress || state.identity.activeNanoAddress || "").trim();
+    const incomingNano = normalizeNano(
+      res.identity.nanoAddress || state.identity.activeNanoAddress || ""
+    );
     if (incomingNano && !isValidNanoAddress(incomingNano)) {
-      console.error("[NANFLIX STATE] Dirección Nano remota rechazada por formato inválido:", incomingNano);
+      console.error(
+        "[NANFLIX STATE] Dirección Nano remota rechazada por formato inválido:",
+        incomingNano
+      );
       return false;
     }
 
-    const fp = String(res.identity.pgpFingerprint || state.identity.activePgpFingerprint || "").trim();
-    const cleanFp = fp.replace(/\s+/g, "");
+    const cleanFp = normalizeFingerprint(
+      res.identity.pgpFingerprint || state.identity.activePgpFingerprint || ""
+    );
 
     state.identity.userId = res.identity.userId || state.identity.userId;
     state.identity.provisionedInSheets = true;
     state.identity.mode = res.identity.mode || state.identity.mode;
     state.identity.activeAlias = res.identity.alias || state.identity.activeAlias;
-    state.identity.activePgpFingerprint = fp;
+    state.identity.activePgpFingerprint = cleanFp;
     state.identity.activePgpShort =
       res.identity.pgpShort || (cleanFp ? `0x${cleanFp.slice(-8)}` : "SIN PGP");
-    state.identity.activePgpPublicKey = res.identity.pgpPublicKey || state.identity.activePgpPublicKey;
+    state.identity.activePgpPublicKey =
+      res.identity.pgpPublicKey || state.identity.activePgpPublicKey;
     state.identity.activeNanoAddress = incomingNano;
     state.identity.provisioned = Boolean(incomingNano && isValidNanoAddress(incomingNano));
 
@@ -282,16 +316,12 @@ export function applyRemoteSessionPayload(res) {
     }
   }
 
-  // Solo aplica balance de Sheets si aún no hay sincronización on-chain reciente
   if (typeof res.balance === "number" && Number.isFinite(res.balance) && !state.lastChainSync) {
     state.balance = roundExactXno(res.balance, 10);
   }
 
   if (res.gamification) {
-    state.gamification = {
-      ...state.gamification,
-      ...res.gamification
-    };
+    state.gamification = mergeDefined(state.gamification, res.gamification);
   }
 
   if (Array.isArray(res.ledger) && res.ledger.length > 0 && state.ledger.length === 0) {

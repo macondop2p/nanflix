@@ -6,7 +6,7 @@
 export function renderReelEditorModal() {
   return /* html */ `
     <dialog id="reelEditorModal" class="admin-modal" aria-labelledby="reelModalTitle">
-      <form id="reelEditorForm" class="modal-card">
+      <form id="reelEditorForm" class="modal-card" novalidate>
         <div class="card-header">
           <h2 id="reelModalTitle">NUEVA BOBINA 35MM</h2>
           <button type="button" id="closeReelModalBtn" class="btn-icon" aria-label="Cerrar modal">✕</button>
@@ -24,8 +24,9 @@ export function renderReelEditorModal() {
           <div class="fmp4-studio-controls">
             <label class="btn btn-secondary file-upload-btn" for="reelVideoFileInput">
               📂 SELECCIONAR ROLLO (.MP4)
-              <input type="file" id="reelVideoFileInput" accept=".mp4,.m4v,video/mp4" hidden />
             </label>
+            <input type="file" id="reelVideoFileInput" accept=".mp4,.m4v,video/mp4" hidden />
+
             <span id="reelSelectedFileName" class="fmp4-filename">Ningún archivo cargado</span>
 
             <button type="button" id="convertReelToFmp4Btn" class="btn btn-primary" disabled>
@@ -34,7 +35,7 @@ export function renderReelEditorModal() {
           </div>
 
           <div id="reelFmp4ProgressWrap" class="fmp4-progress-wrap" hidden>
-            <div id="reelFmp4ProgressBar" class="fmp4-progress-fill" style="width: 0%"></div>
+            <progress id="reelFmp4ProgressBar" class="fmp4-progress-fill" value="0" max="100"></progress>
             <span id="reelFmp4ProgressText" class="fmp4-progress-label">0%</span>
           </div>
 
@@ -58,6 +59,7 @@ export function renderReelEditorModal() {
                 <button
                   type="button"
                   id="copyOutReelMagnetBtn"
+                  data-copy-target="outReelMagnet"
                   class="btn btn-secondary"
                   title="Copiar enlace magnético"
                   aria-label="Copiar enlace magnético">
@@ -103,14 +105,14 @@ export function renderReelEditorModal() {
           ENLACE MAGNÉTICO DEL VIDEO (magnetURI) *
           <div class="input-with-action">
             <input
-  type="text"
-  id="reelMagnetInput"
-  required
-  spellcheck="false"
-  autocomplete="off"
-  pattern="\s*magnet:\?xt=urn:btih:[a-fA-F0-9]{40}[\s\S]*|\s*magnet:\?xt=urn:btih:[a-zA-Z2-7]{32}[\s\S]*"
-  title="Debe comenzar con magnet:?xt=urn:btih: seguido de un hash válido"
-  placeholder="magnet:?xt=urn:btih:..." />
+              type="text"
+              id="reelMagnetInput"
+              required
+              spellcheck="false"
+              autocomplete="off"
+              pattern="\s*magnet:\?xt=urn:btih:([a-fA-F0-9]{40}|[a-zA-Z2-7]{32})[\s\S]*"
+              title="Debe comenzar con magnet:?xt=urn:btih: seguido de un hash SHA-1 (40 hex) o Base32 (32 caracteres)"
+              placeholder="magnet:?xt=urn:btih:..." />
             <button type="button" id="inspectMagnetChunksBtn" class="btn btn-secondary">
               🔍 CALCULAR CHUNKS Y PRECIO
             </button>

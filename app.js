@@ -1,6 +1,6 @@
 /* ========================================================================
    NANFLIX // 35MM — ORQUESTADOR PRINCIPAL DE LA APLICACIÓN (PRODUCCIÓN)
-   ubicacion: nanflix-pwa/app.js(NO BORRAR)
+   ubicacion: nanflix-pwa/app.js (NO BORRAR)
    ======================================================================== */
 
 import { state, loadSessionFromStorage } from "./js/state.js";
@@ -43,6 +43,45 @@ const VALID_VIEWS = new Set([
   "perfil"
 ]);
 
+function syncGlobalWireIdentityBridge() {
+  if (typeof window === "undefined") return;
+  window.appState = state;
+
+  const id = state?.identity || {};
+  const wallet = String(
+    id.activeNanoAddress || id.nanoAddress || id.wallet || state.activeNanoAddress || ""
+  ).trim();
+  const pgp = String(
+    id.activePgpFingerprint ||
+      id.sovereign?.pgpFingerprint ||
+      id.pgpFingerprint ||
+      state.activePgpFingerprint ||
+      ""
+  )
+    .replace(/\s+/g, "")
+    .toUpperCase();
+
+  try {
+    if (typeof localStorage !== "undefined") {
+      if (wallet) localStorage.setItem("nanflix_nano_address", wallet);
+      if (pgp) localStorage.setItem("nanflix_pgp_fingerprint", pgp);
+    }
+  } catch (_) {
+    // Ignorar restricciones de almacenamiento en modo privado
+  }
+
+  // Re-anunciar credenciales en conexiones WebTorrent activas si existen
+  const client = window.nanflixTorrentClient || window.wtClient;
+  if (client && Array.isArray(client.torrents)) {
+    for (const torrent of client.torrents) {
+      if (!torrent?.wires) continue;
+      for (const wire of torrent.wires) {
+        wire.nanflixAnnounceCredentials?.();
+      }
+    }
+  }
+}
+
 /**
  * 1. Arranca relojes, selectores y motores en segundo plano
  */
@@ -66,9 +105,25 @@ function initEventListeners() {
   bindGamificationEvents();
   bindProfileEvents();
 
-  // Al regresar a la PWA desde Natrium/Nault u otra pestaña, verificar depósitos XNO on-chain
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && state.identity?.provisioned) {
+    if (document.visibilityState === "visible") {
+      syncGlobalWireIdentityBridge();
+      if (state.identity?.provisioned) {
+        syncOnChainNanoBalance({ silent: true });
+      }
+    }
+  });
+
+  document.addEventListener("nanflix:identity-updated", () => {
+    syncGlobalWireIdentityBridge();
+    syncIdentityUI();
+    updateBalancesUI();
+  });
+
+  document.addEventListener("nanflix:payment-receipt", () => {
+    updateBalancesUI();
+    renderLedger();
+    if (state.identity?.provisioned) {
       syncOnChainNanoBalance({ silent: true });
     }
   });
@@ -78,6 +133,7 @@ function initEventListeners() {
  * 3. Sincroniza el estado restaurado y la caché verificada con el DOM montado
  */
 function hydrateUI() {
+  syncGlobalWireIdentityBridge();
   syncIdentityUI();
   updateBalancesUI();
   renderCatalog();
@@ -125,34 +181,39 @@ function handleLaunchParams() {
  * 5. Sincronización asíncrona en segundo plano (Sheets + RPC Nano + Catálogo PGP/WebTorrent)
  */
 async function syncProductionNetworkState() {
-  const tasks = [
-    // A. Rehidratar perfil desde Google Sheets si existe sesión provisionada
-    syncRemoteSessionOnBoot(),
+  const sessionTask = (async () => {
+    await syncRemoteSessionOnBoot();
+    syncGlobalWireIdentityBridge();
+    syncIdentityUI();
+  })();
 
-    // B. Obtener puntero magnético del catálogo desde Sheets y verificar firma PGP (macondo-claves)
-    (async () => {
-      try {
-        const pointerRes = await apiGetCatalogPointer();
-        if (pointerRes?.ok && pointerRes.magnetURI) {
-          await syncCatalogFromMagnetPointer(pointerRes.magnetURI);
-          renderCatalog();
-          initMagnetSelector();
-        }
-      } catch (err) {
-        console.warn(
-          "[NANFLIX BOOT] Sincronización de catálogo P2P diferida (usando caché verificada):",
-          err.message
-        );
+  const catalogTask = (async () => {
+    try {
+      const pointerRes = await apiGetCatalogPointer();
+      if (pointerRes?.ok && pointerRes.magnetURI) {
+        await syncCatalogFromMagnetPointer(pointerRes.magnetURI);
+        renderCatalog();
+        initMagnetSelector();
       }
-    })()
-  ];
+    } catch (err) {
+      console.warn(
+        "[NANFLIX BOOT] Sincronización de catálogo P2P diferida (usando caché verificada):",
+        err.message
+      );
+    }
+  })();
 
-  // C. Consultar balance real y embolsar bloques pendientes en la red Nano (XNO) sin esperar a Sheets
-  if (state.identity?.provisioned) {
-    tasks.push(syncOnChainNanoBalance({ silent: true }));
-  }
+  const balanceTask = (async () => {
+    if (state.identity?.provisioned) {
+      await syncOnChainNanoBalance({ silent: true });
+    }
+    await sessionTask;
+    if (state.identity?.provisioned) {
+      await syncOnChainNanoBalance({ silent: true });
+    }
+  })();
 
-  await Promise.allSettled(tasks);
+  await Promise.allSettled([sessionTask, catalogTask, balanceTask]);
 }
 
 /**
@@ -190,6 +251,11 @@ function registerServiceWorker() {
  * Punto de entrada principal
  */
 function initApp() {
+  if (typeof window !== "undefined") {
+    if (window.__nanflixBooted) return;
+    window.__nanflixBooted = true;
+  }
+
   try {
     // Fase 1: Restaurar sesión real y último catálogo verificado por PGP desde localStorage
     loadSessionFromStorage();
