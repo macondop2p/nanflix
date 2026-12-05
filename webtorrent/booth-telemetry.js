@@ -5,7 +5,17 @@
 
 import { state } from "../js/state.js";
 import { NanFlixP2PLog } from "./console-logs.js";
-import { extractNormalizedInfoHash, getOrCreateTorrentClient } from "./wt-client.js";
+import {
+  WIRE_CHUNK_BYTES,
+  extractNormalizedInfoHash,
+  getOrCreateTorrentClient
+} from "./wt-client.js";
+
+function getExistingTorrentClient() {
+  if (typeof window === "undefined") return null;
+  const candidate = window.nanflixTorrentClient || window.wtClient || null;
+  return candidate && !candidate.destroyed ? candidate : null;
+}
 
 function isActiveScreeningTorrent(torrent) {
   const activeFilm = state.activeFilm;
@@ -24,14 +34,14 @@ export function setBoothSeedingState(active) {
   const isBoothActive = Boolean(active);
   state.boothActive = isBoothActive;
 
-  const client = getOrCreateTorrentClient();
+  const client = isBoothActive ? getOrCreateTorrentClient() : getExistingTorrentClient();
   if (!client) return;
 
-  const torrents = Array.isArray(client.torrents) ? client.torrents : [];
+  const torrents = Array.isArray(client.torrents)
+    ? client.torrents.filter((t) => t && !t.destroyed)
+    : [];
 
   for (const torrent of torrents) {
-    if (!torrent || torrent.destroyed) continue;
-
     if (isBoothActive) {
       if (torrent.paused && typeof torrent.resume === "function") {
         try {
@@ -60,15 +70,15 @@ export function setBoothSeedingState(active) {
 }
 
 export function getGlobalSwarmTelemetry() {
-  const client =
-    typeof window !== "undefined" ? window.nanflixTorrentClient || window.wtClient : null;
+  const client = getExistingTorrentClient();
 
-  if (!client || client.destroyed) {
+  if (!client) {
     return {
       initialized: false,
       boothActive: Boolean(state.boothActive),
       activeTorrents: 0,
       totalPeers: 0,
+      uploadedChunks16KB: 0,
       downloadSpeedKB: 0,
       uploadSpeedKB: 0,
       ratio: 0
@@ -79,15 +89,24 @@ export function getGlobalSwarmTelemetry() {
     ? client.torrents.filter((t) => t && !t.destroyed)
     : [];
 
-  const totalPeers = torrents.reduce((acc, t) => acc + (Number(t.numPeers) || 0), 0);
-  const uploaded = Number(client.torrentUpload || client.uploaded || 0);
-  const downloaded = Number(client.torrentDownload || client.downloaded || 0);
+  let totalPeers = 0;
+  let totalUploaded = 0;
+  let totalDownloaded = 0;
+
+  for (const t of torrents) {
+    totalPeers += Number(t.numPeers) || 0;
+    totalUploaded += Number(t.uploaded) || 0;
+    totalDownloaded += Number(t.downloaded) || 0;
+  }
+
+  const uploaded = totalUploaded > 0 ? totalUploaded : Number(client.uploaded) || 0;
+  const downloaded = totalDownloaded > 0 ? totalDownloaded : Number(client.downloaded) || 0;
 
   let ratio = 0;
-  if (Number.isFinite(client.ratio) && client.ratio >= 0) {
-    ratio = client.ratio;
-  } else if (downloaded > 0) {
+  if (downloaded > 0) {
     ratio = uploaded / downloaded;
+  } else if (Number.isFinite(client.ratio) && client.ratio >= 0) {
+    ratio = client.ratio;
   }
 
   return {
@@ -95,6 +114,7 @@ export function getGlobalSwarmTelemetry() {
     boothActive: Boolean(state.boothActive),
     activeTorrents: torrents.length,
     totalPeers,
+    uploadedChunks16KB: Math.floor(uploaded / (WIRE_CHUNK_BYTES || 16384)),
     downloadSpeedKB: Number(((Number(client.downloadSpeed) || 0) / 1024).toFixed(1)),
     uploadSpeedKB: Number(((Number(client.uploadSpeed) || 0) / 1024).toFixed(1)),
     ratio: Number(ratio.toFixed(2))

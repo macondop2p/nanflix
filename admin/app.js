@@ -127,7 +127,8 @@ function updateFmp4Progress(ui, percent, label = null) {
 }
 
 function cleanupUncommittedSeed() {
-  if (fmp4State.seedCommitted) return;
+  const modalKeepAlive = $("reelEditorModal")?.dataset.keepSeedAlive === "true";
+  if (fmp4State.seedCommitted || modalKeepAlive) return;
 
   const prevHash = fmp4State.lastProcessedReelMetrics?.infoHash;
   const client = window.adminTorrentClient;
@@ -240,7 +241,18 @@ function bindCatalogAndModalEvents() {
       );
       return false;
     }
+
+    const pendingTx = modal?.dataset.pendingPtqviTxHash || "";
+    if (pendingTx) {
+      const proceed = confirm(
+        `Hay un pago XNO confirmado (TX: ${pendingTx.slice(0, 12)}...) pendiente de notificar a PTQVI.\n` +
+        `Si cierras ahora se detendrá la siembra local de esta bobina. ¿Cerrar de todos modos?`
+      );
+      if (!proceed) return false;
+    }
+
     emitConsole("debug", "CATALOG", `Cerrando modal de bobina (${reason}).`);
+    if (modal) modal.dataset.keepSeedAlive = "";
     resetReelFmp4ConverterUI({ discardUncommittedSeed: true });
     modal?.close();
     return true;
@@ -255,9 +267,9 @@ function bindCatalogAndModalEvents() {
   });
 
   modal?.addEventListener("close", () => {
-    if (!fmp4State.isSavingReel && fmp4State.lastProcessedReelMetrics) {
-      resetReelFmp4ConverterUI({ discardUncommittedSeed: !fmp4State.seedCommitted });
-    }
+    const keepSeedAlive =
+      fmp4State.seedCommitted || modal?.dataset.keepSeedAlive === "true";
+    resetReelFmp4ConverterUI({ discardUncommittedSeed: !keepSeedAlive });
   });
 
   $("copyOutReelMagnetBtn")?.addEventListener("click", async () => {
@@ -308,9 +320,8 @@ function bindCatalogAndModalEvents() {
 
       if (saved !== false) {
         fmp4State.seedCommitted = true;
-        if (!modal?.open) {
-          resetReelFmp4ConverterUI({ discardUncommittedSeed: false });
-        }
+        if (modal) modal.dataset.keepSeedAlive = "true";
+        resetReelFmp4ConverterUI({ discardUncommittedSeed: false });
       }
     } finally {
       fmp4State.isSavingReel = false;
@@ -417,6 +428,7 @@ async function handleConvertVideoToFmp4(convertBtn) {
 
   cleanupUncommittedSeed();
   fmp4State.seedCommitted = false;
+  if (ui.modal) ui.modal.dataset.keepSeedAlive = "";
   fmp4State.isConverting = true;
   convertBtn.disabled = true;
 
@@ -617,6 +629,7 @@ function bindSettingsEvents() {
       if ($("theaterWalletInput")) $("theaterWalletInput").value = address;
       if ($("adminNanoSecretInput")) $("adminNanoSecretInput").value = "";
       saveNetworkSettingsFromForm();
+      logCabinet("WALLET", `Billetera Nano operativa desbloqueada: ${address.slice(0, 12)}...${address.slice(-6)}`);
       await refreshAdminNanoBalanceUI();
     } catch (err) {
       alert(err.message);

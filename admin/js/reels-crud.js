@@ -24,6 +24,7 @@ import { payAndNotifyPtqviReplication, fetchPtqviNodeInfo } from "./ptqvi-notifi
 const SAFE_BG_REGEX = /^(linear-gradient\([#a-zA-Z0-9(),.\s%-]+\)|#[0-9a-fA-F]{3,8})$/;
 const DEFAULT_PTQVI_REPLICATION_FEE_XNO = 0.0001;
 let jsonSyncDebounceTimer = null;
+let isSavingReelForm = false;
 
 function extractInfoHashFromMagnet(magnetURI) {
   const match = String(magnetURI || "").match(/xt=urn:btih:([a-zA-Z0-9]+)/i);
@@ -46,6 +47,21 @@ function resolveActivePtqviApi(fallbackUrl = "") {
     "http://127.0.0.1:9000/api"
   ).trim();
   return raw.replace(/\/+$/, "");
+}
+
+function ensureLocalTrackerInMagnet(magnetURI) {
+  const clean = String(magnetURI || "").trim();
+  if (!clean) return "";
+  const settings = getRuntimeSettings();
+  const tracker = String(
+    settings.dedicatedTracker ||
+    ADMIN_CONFIG.dedicatedNode?.trackerWsUrl ||
+    "ws://127.0.0.1:8000"
+  ).trim();
+  if (!tracker) return clean;
+  const encoded = encodeURIComponent(tracker);
+  if (clean.includes(encoded) || clean.includes(tracker)) return clean;
+  return `${clean}&tr=${encoded}`;
 }
 
 function setModalPtqviStatus(text = "", type = "info") {
@@ -180,6 +196,7 @@ export function openReelModal(index = -1) {
   $("reelIndexInput").value = String(index);
 
   modal.dataset.pendingPtqviTxHash = "";
+  modal.dataset.keepSeedAlive = "";
   setModalPtqviStatus("");
 
   if (isEdit) {
@@ -314,15 +331,20 @@ function monitorPtqviDirectReplication(infoHash, title, fallbackApiUrl = "") {
 
 export async function handleSaveReelForm(e, fmp4Metrics = null) {
   e?.preventDefault?.();
+  if (isSavingReelForm) {
+    logAdmin("⏳ Guardado y replicación ya en curso; ignorando disparo duplicado.");
+    return false;
+  }
+
   const settings = getRuntimeSettings();
   const modal = $("reelEditorModal");
   const submitBtn = $("saveReelSubmitBtn") || modal?.querySelector('button[type="submit"]');
   const index = Number($("reelIndexInput").value);
   const title = $("reelTitleInput").value.trim();
-  const magnetURI = $("reelMagnetInput").value.trim();
+  const rawMagnetURI = $("reelMagnetInput").value.trim();
   const creatorWallet = $("reelCreatorWalletInput").value.trim() || settings.theaterWallet;
 
-  if (!title || !magnetURI.startsWith("magnet:?xt=urn:btih:")) {
+  if (!title || !rawMagnetURI.startsWith("magnet:?xt=urn:btih:")) {
     alert("Ingresa un título y un enlace magnético válido (magnet:?xt=urn:btih:...).");
     return false;
   }
@@ -331,78 +353,8 @@ export async function handleSaveReelForm(e, fmp4Metrics = null) {
     return false;
   }
 
-  const list = getCatalogArrayFromEditor();
-  const existing = index >= 0 ? list[index] : {};
-  const totalBytes = Number(
-    fmp4Metrics?.totalBytes || modal?.dataset.cachedTotalBytes || existing.totalBytes || 0
-  );
-  const duration = $("reelDurationInput").value.trim() || "90 MIN";
-  const pricing = computeChunkPricingMetrics({
-    totalBytes,
-    durationMinutes: parseDurationMinutes(duration),
-    pricePerChunkXno: fmp4Metrics?.pricePerChunkXno || settings.pricePerChunkXno
-  });
-
-  const manualVisibleRate = Number($("reelRatePerMinInput").value);
-  const resolvedVisibleRate = Number.isFinite(manualVisibleRate) && manualVisibleRate >= 0
-    ? manualVisibleRate
-    : pricing.visibleRatePerMinXno;
-
-  const resolvedInfoHash = (
-    fmp4Metrics?.infoHash ||
-    modal?.dataset.cachedInfoHash ||
-    extractInfoHashFromMagnet(magnetURI) ||
-    existing.infoHash ||
-    ""
-  ).toLowerCase();
-
-  const updatedReel = {
-    ...existing,
-    id: index >= 0 ? index : list.length,
-    frame: $("reelFrameInput").value.trim() || `ROLLO ${String(list.length + 1).padStart(2, "0")}A // 35MM`,
-    type: $("reelTypeSelect").value,
-    genre: $("reelGenreInput").value.trim().toUpperCase() || "35MM",
-    title,
-    synopsis: $("reelSynopsisInput").value.trim() || "Función en sala 35MM.",
-    year: $("reelYearInput").value.trim() || "2026",
-    duration,
-    format: existing.format || "35MM MONO",
-    licenseMode: $("reelLicenseSelect").value,
-    creatorWallet,
-    magnetURI,
-    infoHash: resolvedInfoHash,
-    totalBytes: pricing.totalBytes,
-    wireChunkBytes: pricing.wireChunkBytes,
-    totalChunks16KB: fmp4Metrics?.totalChunks16KB || Number($("reelChunksInput").value) || pricing.totalChunks16KB,
-    pricePerChunkXno: pricing.pricePerChunkXno,
-    chkPerChunk: pricing.chkPerChunk,
-    totalChk: fmp4Metrics?.totalChk || pricing.totalChk,
-    chkPerMin: pricing.totalChk > 0 ? pricing.chkPerMin : xnoToChk(resolvedVisibleRate),
-    ratePerMin: resolvedVisibleRate,
-    visibleTotalXno: fmp4Metrics?.visibleTotalXno ?? pricing.visibleTotalXno,
-    exactRatePerMinXno: pricing.exactRatePerMinXno,
-    exactTotalXno: fmp4Metrics?.exactTotalXno ?? pricing.exactTotalXno,
-    audience: existing.audience ?? 0,
-    projectionists: existing.projectionists ?? 1,
-    clarity: existing.clarity || "100%",
-    featured: existing.featured ?? (index === 0 || list.length === 0),
-    bg: sanitizeCardBg(existing.bg)
-  };
-
-  if (index >= 0) {
-    list[index] = updatedReel;
-    $("reelIndexInput").value = String(index);
-    logAdmin(`Bobina #${index + 1} ("${updatedReel.title}") actualizada (${formatChk(updatedReel.totalChk)}).`);
-  } else {
-    list.push(updatedReel);
-    // Actualizar índice a modo edición por si hay que reintentar notificación PTQVI
-    $("reelIndexInput").value = String(list.length - 1);
-    logAdmin(`Nueva bobina "${updatedReel.title}" agregada a la cartelera (${formatChk(updatedReel.totalChk)}).`);
-  }
-
-  writeCatalogArrayToEditor(list);
-
-  // Fase post-creación: liquidar pago de replicación en XNO y notificar descarga directa a PTQVI
+  // Bloqueo inmediato anti-doble-envío antes de cualquier operación mutante o de red
+  isSavingReelForm = true;
   if (submitBtn) {
     submitBtn.disabled = true;
     submitBtn.textContent = "⏳ PAGANDO Y NOTIFICANDO A PTQVI...";
@@ -411,6 +363,77 @@ export async function handleSaveReelForm(e, fmp4Metrics = null) {
 
   let dispatchedOk = false;
   try {
+    const magnetURI = ensureLocalTrackerInMagnet(rawMagnetURI);
+    const list = getCatalogArrayFromEditor();
+    const existing = index >= 0 ? list[index] : {};
+    const totalBytes = Number(
+      fmp4Metrics?.totalBytes || modal?.dataset.cachedTotalBytes || existing.totalBytes || 0
+    );
+    const duration = $("reelDurationInput").value.trim() || "90 MIN";
+    const pricing = computeChunkPricingMetrics({
+      totalBytes,
+      durationMinutes: parseDurationMinutes(duration),
+      pricePerChunkXno: fmp4Metrics?.pricePerChunkXno || settings.pricePerChunkXno
+    });
+
+    const manualVisibleRate = Number($("reelRatePerMinInput").value);
+    const resolvedVisibleRate = Number.isFinite(manualVisibleRate) && manualVisibleRate >= 0
+      ? manualVisibleRate
+      : pricing.visibleRatePerMinXno;
+
+    const resolvedInfoHash = (
+      fmp4Metrics?.infoHash ||
+      modal?.dataset.cachedInfoHash ||
+      extractInfoHashFromMagnet(magnetURI) ||
+      existing.infoHash ||
+      ""
+    ).toLowerCase();
+
+    const updatedReel = {
+      ...existing,
+      id: index >= 0 ? index : list.length,
+      frame: $("reelFrameInput").value.trim() || `ROLLO ${String(list.length + 1).padStart(2, "0")}A // 35MM`,
+      type: $("reelTypeSelect").value,
+      genre: $("reelGenreInput").value.trim().toUpperCase() || "35MM",
+      title,
+      synopsis: $("reelSynopsisInput").value.trim() || "Función en sala 35MM.",
+      year: $("reelYearInput").value.trim() || "2026",
+      duration,
+      format: existing.format || "35MM MONO",
+      licenseMode: $("reelLicenseSelect").value,
+      creatorWallet,
+      magnetURI,
+      infoHash: resolvedInfoHash,
+      totalBytes: pricing.totalBytes,
+      wireChunkBytes: pricing.wireChunkBytes,
+      totalChunks16KB: fmp4Metrics?.totalChunks16KB || Number($("reelChunksInput").value) || pricing.totalChunks16KB,
+      pricePerChunkXno: pricing.pricePerChunkXno,
+      chkPerChunk: pricing.chkPerChunk,
+      totalChk: fmp4Metrics?.totalChk || pricing.totalChk,
+      chkPerMin: pricing.totalChk > 0 ? pricing.chkPerMin : xnoToChk(resolvedVisibleRate),
+      ratePerMin: resolvedVisibleRate,
+      visibleTotalXno: fmp4Metrics?.visibleTotalXno ?? pricing.visibleTotalXno,
+      exactRatePerMinXno: pricing.exactRatePerMinXno,
+      exactTotalXno: fmp4Metrics?.exactTotalXno ?? pricing.exactTotalXno,
+      audience: existing.audience ?? 0,
+      projectionists: existing.projectionists ?? 1,
+      clarity: existing.clarity || "100%",
+      featured: existing.featured ?? (index === 0 || list.length === 0),
+      bg: sanitizeCardBg(existing.bg)
+    };
+
+    if (index >= 0) {
+      list[index] = updatedReel;
+      $("reelIndexInput").value = String(index);
+      logAdmin(`Bobina #${index + 1} ("${updatedReel.title}") actualizada (${formatChk(updatedReel.totalChk)}).`);
+    } else {
+      list.push(updatedReel);
+      $("reelIndexInput").value = String(list.length - 1);
+      logAdmin(`Nueva bobina "${updatedReel.title}" agregada a la cartelera (${formatChk(updatedReel.totalChk)}).`);
+    }
+
+    writeCatalogArrayToEditor(list);
+
     const adminNanoSeed = sessionStorage.getItem("nanflix_admin_nano_seed") || "";
     const adminNanoAddress =
       localStorage.getItem("nanflix_admin_nano_addr") || settings.theaterWallet || "";
@@ -433,7 +456,10 @@ export async function handleSaveReelForm(e, fmp4Metrics = null) {
       requireOnChainPayment: replicationFeeXno > 0
     });
 
-    if (modal) modal.dataset.pendingPtqviTxHash = "";
+    if (modal) {
+      modal.dataset.pendingPtqviTxHash = "";
+      modal.dataset.keepSeedAlive = "true";
+    }
     dispatchedOk = true;
 
     setModalPtqviStatus(
@@ -453,7 +479,7 @@ export async function handleSaveReelForm(e, fmp4Metrics = null) {
     if (ptqviErr?.txHash && modal) {
       modal.dataset.pendingPtqviTxHash = ptqviErr.txHash;
       setModalPtqviStatus(
-        `⚠ Pago XNO confirmado (TX: ${ptqviErr.txHash.slice(0, 12)}...), pero PTQVI no respondió: ${ptqviErr.message}. Pulsa GUARDAR para reintentar sin volver a pagar.`,
+        `⚠ Pago XNO confirmado (TX: ${ptqviErr.txHash.slice(0, 12)}...), pero PTQVI no respondió: ${ptqviErr.message}. Pulsa REINTENTAR para reenviar sin volver a pagar.`,
         "warn"
       );
     } else {
@@ -466,6 +492,7 @@ export async function handleSaveReelForm(e, fmp4Metrics = null) {
       `⚠ Bobina guardada en cartelera, pero PTQVI no pudo iniciar la descarga directa: ${ptqviErr.message}`
     );
   } finally {
+    isSavingReelForm = false;
     if (submitBtn) {
       submitBtn.disabled = false;
       submitBtn.textContent = dispatchedOk

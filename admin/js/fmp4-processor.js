@@ -1,5 +1,5 @@
 /* ========================================================================
-   NANFLIX // 35MM — PROCESADOR FMP4 (MP4BOX) + SIEMBRA P2P Y CÁLCULO CHK/XNO
+   NANFLIX // 35MM — PROCESADOR FMP4 (MP4BOX) + SIEMBRA P2P ZERO-COPY
    ubicacion: nanflix-admin/js/fmp4-processor.js
    ======================================================================== */
 
@@ -9,8 +9,10 @@ export const WIRE_CHUNK_BYTES = 16384; // 16 KB
 export const XNO_PER_CHK = 0.0000000001; // 1e-10 XNO
 
 const SLICE_READ_BYTES = 2 * 1024 * 1024; // 2 MB por bloque de lectura progresiva
-const SEED_TIMEOUT_MS = 90000; // 90 s para cálculo SHA-1 de rollos pesados (>500 MB)
-const VISIBLE_XNO_DECIMALS = 6; // Evita 0.0000 XNO en rollos de <100k chunks a tarifa base
+const MIN_SEED_TIMEOUT_MS = 60000;
+const MAX_SEED_TIMEOUT_MS = 180000;
+const MS_PER_MB_HASH_BUDGET = 250;
+const VISIBLE_XNO_DECIMALS = 6;
 const LOG_TAG = "[NANFLIX ADMIN // FMP4-PROCESSOR]";
 
 const BOX_MVEX = [0x6d, 0x76, 0x65, 0x78]; // 'mvex'
@@ -34,13 +36,16 @@ function roundExact(val, decimals = 10) {
   return Number.isFinite(num) ? Number(num.toFixed(decimals)) : 0;
 }
 
+function computeDynamicSeedTimeoutMs(sizeBytes) {
+  const sizeMB = (Number(sizeBytes) || 0) / (1024 * 1024);
+  const scaled = Math.round(sizeMB * MS_PER_MB_HASH_BUDGET);
+  return Math.max(MIN_SEED_TIMEOUT_MS, Math.min(MAX_SEED_TIMEOUT_MS, scaled));
+}
+
 /* ------------------------------------------------------------------------
    2. CÁLCULO ECONÓMICO (CHUNKS 16 KB ↔ CHK ↔ XNO)
    ------------------------------------------------------------------------ */
 
-/**
- * Calcula los bloques de 16 KB y las tarifas exactas en XNO y CHK.
- */
 export function computeReelPricingMetrics(totalBytes, pricePerChunkXno = XNO_PER_CHK, durationMinutes = 90) {
   const safeBytes = Math.max(0, Number(totalBytes) || 0);
   const totalChunks16KB = Math.ceil(safeBytes / WIRE_CHUNK_BYTES);
@@ -75,11 +80,6 @@ export function computeReelPricingMetrics(totalBytes, pricePerChunkXno = XNO_PER
    3. ORQUESTADOR PRINCIPAL: FRAGMENTACIÓN + SIEMBRA P2P + MÉTRICAS
    ------------------------------------------------------------------------ */
 
-/**
- * Fragmenta un archivo MP4 (H.264 8-bit + AAC) a fMP4 con cabecera moov multipista unificada,
- * lo siembra en WebTorrent usando los trackers activos (incluido PTQVI local)
- * y devuelve magnetURI + métricas exactas de Chunks, XNO y CHK.
- */
 export async function processAndSeedReelVideo(file, {
   torrentClient,
   pricePerChunkXno = XNO_PER_CHK,
@@ -104,19 +104,19 @@ export async function processAndSeedReelVideo(file, {
 
   report(5, "Inspeccionando cabecera ISO BMFF y códecs...");
 
-  // 1. Fragmentación progresiva en memoria con MP4Box + fusión de cabecera moov
-  const { fmp4File, mediaMeta } = await fragmentMp4ToFmp4File(file, pct => {
+  // 1. Fragmentación progresiva en memoria con MP4Box → File segmentado Zero-Copy
+  const { fmp4File, mediaMeta } = await fragmentMp4ToFile(file, pct => {
     report(5 + Math.round(pct * 0.75), `Fragmentando fMP4 (${pct}%)...`);
   });
 
-  report(85, "Sembrando rollo fMP4 en swarm WebTorrent (trackers activos)...");
+  const sizeMB = (fmp4File.size / (1024 * 1024)).toFixed(1);
+  report(85, `Calculando SHA-1 y sembrando ${sizeMB} MB en swarm WebTorrent...`);
 
-  // 2. Siembra automática en WebTorrent con getEffectiveTrackers() (PTQVI + comunitarios)
+  // 2. Siembra P2P respaldada directamente por fmp4File sin duplicar en MemoryChunkStore
   const torrent = await seedFmp4FileInSwarm(torrentClient, fmp4File);
 
   report(95, "Calculando chunks de 16 KB y tarifas XNO / CHK...");
 
-  // 3. Priorizar duración real detectada en el contenedor si no se forzó manualmente
   const effectiveDurationMin = Number(durationMinutes) > 0
     ? Number(durationMinutes)
     : mediaMeta.durationMinutes;
@@ -170,42 +170,167 @@ function assertValidProcessingInputs(file, torrentClient) {
 }
 
 /* ------------------------------------------------------------------------
-   4. SIEMBRA EN SWARM WEBTORRENT
+   4. SIEMBRA EN SWARM WEBTORRENT (CHUNK STORE ZERO-COPY SOBRE FILE)
    ------------------------------------------------------------------------ */
+
+function computeOptimalPieceLength(sizeBytes) {
+  const sizeMB = (Number(sizeBytes) || 0) / (1024 * 1024);
+  if (sizeMB >= 400) return 4 * 1024 * 1024; // 4 MB
+  if (sizeMB >= 150) return 2 * 1024 * 1024; // 2 MB
+  return 524288;                             // 512 KB
+}
+
+/**
+ * Implementa la interfaz abstract-chunk-store leyendo bajo demanda desde el File
+ * segmentado en RAM, evitando duplicar cientos de MB en MemoryChunkStore.
+ */
+function createZeroCopyFileStore(sourceFile) {
+  return function ZeroCopyFileChunkStore(chunkLength, storeOpts = {}) {
+    const totalLength = Number(storeOpts.length) || sourceFile.size;
+    let closed = false;
+
+    this.chunkLength = chunkLength;
+
+    this.put = function (_index, _buf, cb) {
+      if (typeof cb === "function") {
+        queueMicrotask(() => cb(null));
+      }
+    };
+
+    this.get = function (index, opts, cb) {
+      if (typeof opts === "function") {
+        cb = opts;
+        opts = {};
+      }
+      opts = opts || {};
+
+      if (closed) {
+        cb?.(new Error("ZeroCopyFileChunkStore cerrado."));
+        return;
+      }
+
+      const start = index * chunkLength + (Number(opts.offset) || 0);
+      const maxLen = Math.max(0, totalLength - start);
+      const requestedLen = typeof opts.length === "number"
+        ? Math.min(opts.length, maxLen)
+        : Math.min(chunkLength - (Number(opts.offset) || 0), maxLen);
+
+      if (requestedLen <= 0) {
+        cb?.(null, new Uint8Array(0));
+        return;
+      }
+
+      sourceFile
+        .slice(start, start + requestedLen)
+        .arrayBuffer()
+        .then(ab => cb?.(null, new Uint8Array(ab)))
+        .catch(err => cb?.(err));
+    };
+
+    this.close = function (cb) {
+      closed = true;
+      cb?.(null);
+    };
+
+    this.destroy = function (cb) {
+      closed = true;
+      cb?.(null);
+    };
+  };
+}
 
 function seedFmp4FileInSwarm(torrentClient, fmp4File) {
   const trackers = getEffectiveTrackers();
   const seedStart = performance.now();
+  const sizeMB = Number((fmp4File.size / (1024 * 1024)).toFixed(2));
+  const pieceLength = computeOptimalPieceLength(fmp4File.size);
+  const timeoutMs = computeDynamicSeedTimeoutMs(fmp4File.size);
+  const ZeroCopyStore = createZeroCopyFileStore(fmp4File);
 
   logFmp4("info", `Sembrando "${fmp4File.name}" en WebTorrent (${trackers.length} trackers)...`, {
     trackers,
-    sizeMB: Number((fmp4File.size / (1024 * 1024)).toFixed(2)),
-    timeoutMs: SEED_TIMEOUT_MS
+    sizeMB,
+    pieceLengthKB: Math.round(pieceLength / 1024),
+    timeoutMs
   });
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    let torrentRef = null;
+    let hashComputed = false;
+
+    const destroyOrphanSeed = () => {
+      try {
+        if (torrentRef && typeof torrentRef.destroy === "function" && !torrentRef.destroyed) {
+          torrentRef.destroy({ destroyStore: true });
+          return;
+        }
+        const orphan = torrentClient.torrents?.find(
+          t => t && !t.destroyed && !t.ready && t.name === fmp4File.name
+        );
+        if (orphan && typeof orphan.destroy === "function") {
+          orphan.destroy({ destroyStore: true });
+        }
+      } catch (_) {}
+    };
 
     const timeout = setTimeout(() => {
       if (settled) return;
       settled = true;
-      logFmp4("error", `Timeout (${SEED_TIMEOUT_MS} ms) sembrando "${fmp4File.name}".`);
-      reject(new Error(`Tiempo agotado (${SEED_TIMEOUT_MS / 1000}s) al sembrar el archivo fMP4 en WebTorrent.`));
-    }, SEED_TIMEOUT_MS);
+      destroyOrphanSeed();
+      const stage = hashComputed ? "registrar store Zero-Copy" : "calcular hashes SHA-1";
+      logFmp4("error", `Timeout (${timeoutMs} ms) al ${stage} de "${fmp4File.name}".`);
+      reject(
+        new Error(
+          `Tiempo agotado (${Math.round(timeoutMs / 1000)}s) al ${stage} (${sizeMB} MB) en WebTorrent.`
+        )
+      );
+    }, timeoutMs);
 
-    torrentClient.seed(fmp4File, { announce: trackers }, seededTorrent => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
+    try {
+      torrentRef = torrentClient.seed(
+        fmp4File,
+        {
+          name: fmp4File.name,
+          announce: trackers,
+          pieceLength,
+          store: ZeroCopyStore
+        },
+        seededTorrent => {
+          if (settled) {
+            try {
+              seededTorrent?.destroy?.({ destroyStore: true });
+            } catch (_) {}
+            return;
+          }
+          settled = true;
+          clearTimeout(timeout);
 
-      const elapsedMs = (performance.now() - seedStart).toFixed(0);
-      logFmp4("info", `Siembra activa en ${elapsedMs} ms | infoHash: ${seededTorrent.infoHash}`, {
-        pieceLength: seededTorrent.pieceLength,
-        magnetURI: seededTorrent.magnetURI
-      });
+          const elapsedMs = (performance.now() - seedStart).toFixed(0);
+          logFmp4("info", `Siembra activa en ${elapsedMs} ms | infoHash: ${seededTorrent.infoHash}`, {
+            pieceLength: seededTorrent.pieceLength,
+            magnetURI: seededTorrent.magnetURI
+          });
 
-      resolve(seededTorrent);
-    });
+          resolve(seededTorrent);
+        }
+      );
+
+      if (torrentRef && typeof torrentRef.once === "function") {
+        torrentRef.once("infoHash", hash => {
+          hashComputed = true;
+          const hashMs = (performance.now() - seedStart).toFixed(0);
+          logFmp4("info", `SHA-1 completado en ${hashMs} ms (infoHash: ${hash}). Activando seeder...`);
+        });
+      }
+    } catch (seedErr) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        destroyOrphanSeed();
+        reject(seedErr);
+      }
+    }
   });
 }
 
@@ -254,7 +379,6 @@ function validateAndConfigureTracks(mp4boxfile, info) {
     throw new Error(`Códec de video incompatible con MSE (${vCodec}). Exporta en H.264 (avc1).`);
   }
 
-  // Bloquear perfiles 10-bit / 4:2:2 / 4:4:4 (High 10 = 0x6e, High 4:2:2 = 0x7a, High 4:4:4 = 0xf4)
   if (/^avc1\.(6e|7a|f4)/i.test(vCodec)) {
     throw new Error(`Perfil H.264 (${vCodec}) no soportado en navegadores web. Exporta en 8-bit (yuv420p).`);
   }
@@ -276,7 +400,6 @@ function validateAndConfigureTracks(mp4boxfile, info) {
     );
   }
 
-  // Configurar segmentos alineados de ~2 segundos en video y audio (descarta subtítulos/capítulos)
   const fps = videoTrack.nb_samples && videoTrack.duration && videoTrack.timescale
     ? Math.max(1, Math.round(videoTrack.nb_samples / (videoTrack.duration / videoTrack.timescale)))
     : 24;
@@ -306,10 +429,11 @@ function validateAndConfigureTracks(mp4boxfile, info) {
   };
 }
 
-function fragmentMp4ToFmp4File(sourceFile, onPct) {
+function fragmentMp4ToFile(sourceFile, onPct) {
   return new Promise((resolve, reject) => {
-    const mp4boxfile = window.MP4Box.createFile();
+    let mp4boxfile = window.MP4Box.createFile();
     let outputChunks = [];
+    let totalAccumulatedBytes = 0;
     let segmentCount = 0;
     let initialized = false;
     let failed = false;
@@ -325,6 +449,7 @@ function fragmentMp4ToFmp4File(sourceFile, onPct) {
       if (failed) return;
       failed = true;
       outputChunks = [];
+      mp4boxfile = null;
       const errorObj = err instanceof Error ? err : new Error(String(err));
       logFmp4("error", `Fallo durante fragmentación MP4Box: ${errorObj.message}`, errorObj);
       reject(errorObj);
@@ -339,6 +464,7 @@ function fragmentMp4ToFmp4File(sourceFile, onPct) {
         const initSegs = mp4boxfile.initializeSegmentation();
         const unifiedInitBuffer = mergeInitSegmentsToSingleMoov(initSegs);
         outputChunks.push(unifiedInitBuffer);
+        totalAccumulatedBytes += unifiedInitBuffer.byteLength;
 
         initialized = true;
         logFmp4("debug", `Segmentación inicializada (${initSegs.length} pista(s) → cabecera unificada de ${unifiedInitBuffer.byteLength} bytes).`);
@@ -351,6 +477,7 @@ function fragmentMp4ToFmp4File(sourceFile, onPct) {
     mp4boxfile.onSegment = (id, _user, buffer, sampleNum) => {
       if (failed) return;
       outputChunks.push(buffer);
+      totalAccumulatedBytes += buffer.byteLength;
       segmentCount += 1;
       if (typeof mp4boxfile.releaseUsedSamples === "function") {
         mp4boxfile.releaseUsedSamples(id, sampleNum);
@@ -385,6 +512,7 @@ function fragmentMp4ToFmp4File(sourceFile, onPct) {
 
         if (failed) return;
         mp4boxfile.flush();
+        mp4boxfile = null;
 
         if (!initialized || outputChunks.length <= 1) {
           fail("No se generaron segmentos fMP4. Verifica que el MP4 tenga pistas H.264 y AAC válidas.");
@@ -392,15 +520,16 @@ function fragmentMp4ToFmp4File(sourceFile, onPct) {
         }
 
         const cleanBase = sourceFile.name.replace(/\.[^/.]+$/, "");
-        const fmp4Blob = new Blob(outputChunks, { type: "video/mp4" });
-        outputChunks = []; // Liberar buffers intermedios de RAM inmediatamente
+        const fmp4FileName = `${cleanBase}_FMP4.mp4`;
 
-        const fmp4File = new File([fmp4Blob], `${cleanBase}_FMP4.mp4`, {
+        // Ensamblado Zero-Copy directo desde los fragmentos sin crear un Uint8Array de 500+ MB
+        const fmp4File = new File(outputChunks, fmp4FileName, {
           type: "video/mp4",
           lastModified: Date.now()
         });
+        outputChunks = [];
 
-        logFmp4("info", `Archivo fMP4 ensamblado en memoria: "${fmp4File.name}"`, {
+        logFmp4("info", `Archivo fMP4 ensamblado (Zero-Copy): "${fmp4FileName}"`, {
           segmentCount,
           originalBytes: sourceFile.size,
           fmp4Bytes: fmp4File.size,
@@ -420,7 +549,20 @@ function fragmentMp4ToFmp4File(sourceFile, onPct) {
    6. CONSTRUCCIÓN DE ÁTOMOS ISO BMFF ([ftyp + moov] UNIFICADO)
    ------------------------------------------------------------------------ */
 
-function parseIsoBoxes(uint8View) {
+function toUint8View(input) {
+  if (!input) return new Uint8Array(0);
+  if (input instanceof Uint8Array) return input;
+  if (ArrayBuffer.isView(input)) {
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  }
+  if (input instanceof ArrayBuffer) {
+    return new Uint8Array(input);
+  }
+  return new Uint8Array(0);
+}
+
+function parseIsoBoxes(input) {
+  const uint8View = toUint8View(input);
   const view = new DataView(uint8View.buffer, uint8View.byteOffset, uint8View.byteLength);
   const boxes = [];
   let off = 0;
@@ -460,10 +602,6 @@ function buildIsoBox(fourCCBytes, childArrays) {
   return box;
 }
 
-/**
- * Fusiona los segmentos de inicialización de MP4Box (initSegs[0] video + initSegs[1] audio)
- * en un único contenedor [ftyp + moov] con 2 pistas (trak + trex) válidas para MediaSource.
- */
 function mergeInitSegmentsToSingleMoov(initSegs) {
   if (!initSegs || initSegs.length === 0) {
     throw new Error("MP4Box no generó segmentos de inicialización.");
@@ -473,7 +611,7 @@ function mergeInitSegmentsToSingleMoov(initSegs) {
     return initSegs[0].buffer;
   }
 
-  const primaryBoxes = parseIsoBoxes(new Uint8Array(initSegs[0].buffer));
+  const primaryBoxes = parseIsoBoxes(initSegs[0].buffer);
   const ftypBox = primaryBoxes.find(b => b.type === "ftyp");
   const primaryMoov = primaryBoxes.find(b => b.type === "moov");
   if (!primaryMoov) return initSegs[0].buffer;
@@ -488,7 +626,7 @@ function mergeInitSegmentsToSingleMoov(initSegs) {
   const extraTrex = [];
 
   for (let i = 1; i < initSegs.length; i++) {
-    const secBoxes = parseIsoBoxes(new Uint8Array(initSegs[i].buffer));
+    const secBoxes = parseIsoBoxes(initSegs[i].buffer);
     const secMoov = secBoxes.find(b => b.type === "moov");
     if (!secMoov) continue;
 

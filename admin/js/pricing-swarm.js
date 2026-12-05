@@ -23,10 +23,77 @@ const DEFAULT_INSPECT_TIMEOUT_MS = 15000;
 const INSPECT_CONCURRENCY = 3;
 const VISIBLE_XNO_DECIMALS = 6;
 const MAGNET_BTIH_REGEX = /^magnet:\?xt=urn:btih:([a-f0-9]{40}|[a-z2-7]{32})/i;
+const PGP_FINGERPRINT_40_REGEX = /^[A-F0-9]{40}$/;
+const FALLBACK_ADMIN_FINGERPRINT = "0000000000000000000000000000000000000001";
 
 function extractInfoHashFromMagnet(magnetURI) {
   const match = String(magnetURI || "").trim().match(MAGNET_BTIH_REGEX);
   return match ? match[1].toLowerCase() : "";
+}
+
+/**
+ * Construye la extensión BEP-10 (nanflix_xno_wire) para que el nodo dedicado PTQVI
+ * reconozca la cabina administrativa y no cierre el túnel WebRTC a los 8 segundos.
+ */
+function createAdminBep10Extension() {
+  const textEncoder = new TextEncoder();
+
+  function NanflixAdminWireExtension(wire) {
+    this._wire = wire;
+  }
+
+  NanflixAdminWireExtension.prototype.name = "nanflix_xno_wire";
+
+  NanflixAdminWireExtension.prototype.onExtendedHandshake = function () {
+    const settings = getRuntimeSettings();
+    const wallet = String(settings.theaterWallet || "")
+      .trim()
+      .toLowerCase()
+      .replace(/^xrb_/, "nano_");
+    const rawFp = String(settings.adminFingerprint || "")
+      .replace(/\s+/g, "")
+      .toUpperCase();
+    const pgpFingerprint = PGP_FINGERPRINT_40_REGEX.test(rawFp)
+      ? rawFp
+      : FALLBACK_ADMIN_FINGERPRINT;
+
+    if (!wallet) return;
+
+    try {
+      const payload = JSON.stringify({
+        protocol: "nanflix_xno_wire",
+        role: "ADMIN_CABIN",
+        wallet,
+        pgpFingerprint
+      });
+      this._wire.extended("nanflix_xno_wire", textEncoder.encode(payload));
+    } catch (_) {}
+  };
+
+  NanflixAdminWireExtension.prototype.onMessage = function () {
+    // El seeder administrativo solo anuncia credenciales para mantener el canal abierto
+  };
+
+  return NanflixAdminWireExtension;
+}
+
+function attachAdminBep10ToTorrent(torrent) {
+  if (!torrent || torrent._nanflixAdminBep10Bound) return;
+  torrent._nanflixAdminBep10Bound = true;
+
+  const AdminExtension = createAdminBep10Extension();
+  const bindWire = wire => {
+    if (!wire || wire._nanflixAdminWireBound) return;
+    wire._nanflixAdminWireBound = true;
+    try {
+      wire.use(AdminExtension);
+    } catch (_) {}
+  };
+
+  if (Array.isArray(torrent.wires)) {
+    torrent.wires.forEach(bindWire);
+  }
+  torrent.on("wire", bindWire);
 }
 
 export function initWebTorrentSeeder() {
@@ -37,6 +104,7 @@ export function initWebTorrentSeeder() {
 
   if (!window.adminTorrentClient || window.adminTorrentClient.destroyed) {
     window.adminTorrentClient = new window.WebTorrent();
+    window.adminTorrentClient.on("torrent", attachAdminBep10ToTorrent);
     window.adminTorrentClient.on("error", err => {
       logAdmin(`Aviso motor WebTorrent admin: ${err?.message || err}`);
     });
@@ -140,10 +208,13 @@ export function inspectTorrentMetadata(magnetURI, timeoutMs = DEFAULT_INSPECT_TI
       const target = torrent || addedTorrent;
       if (!target || target.destroyed) return;
       try {
+        if (Array.isArray(target.files)) {
+          target.files.forEach(f => f.deselect?.());
+        }
         if (Array.isArray(target.pieces) && target.pieces.length > 0) {
           target.deselect(0, target.pieces.length - 1, false);
         }
-        client.remove(target.infoHash || expectedHash, { destroyStore: true });
+        client.remove(target, { destroyStore: true });
       } catch (_) {}
     };
 
@@ -261,6 +332,8 @@ export async function recalculateCatalogPricingFromTorrents(catalogItems) {
       } catch (inspectErr) {
         logAdmin(`Aviso en "${item.title}": ${inspectErr.message} (usando bytes cacheados).`);
       }
+    } else {
+      item.infoHash = "";
     }
 
     const durationMinutes = parseDurationMinutes(item.duration);

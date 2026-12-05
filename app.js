@@ -6,11 +6,7 @@
 import { state, loadSessionFromStorage } from "./js/state.js";
 import { initSmpteClock } from "./js/smpte-clock.js";
 import { switchView, bindNavigationEvents } from "./js/navigation.js";
-import {
-  renderCatalog,
-  loadCachedCatalogFromStorage,
-  syncCatalogFromMagnetPointer
-} from "./js/catalog.js";
+import { renderCatalog, loadCachedCatalogFromStorage, syncCatalogFromMagnetPointer } from "./js/catalog.js";
 import { bindScreeningEvents } from "./js/screening.js";
 import {
   updateBalancesUI,
@@ -20,43 +16,21 @@ import {
   syncOnChainNanoBalance,
   openTaquilla
 } from "./js/taquilla.js";
-import {
-  initMagnetSelector,
-  renderGamification,
-  bindGamificationEvents
-} from "./js/gamification.js";
-import {
-  syncIdentityUI,
-  bindProfileEvents,
-  syncRemoteSessionOnBoot
-} from "./js/profile.js";
+import { initMagnetSelector, renderGamification, bindGamificationEvents } from "./js/gamification.js";
+import { syncIdentityUI, bindProfileEvents, syncRemoteSessionOnBoot } from "./js/profile.js";
 import { apiGetCatalogPointer } from "./js/sheets-api.js";
 import "./js/nano.js";
 
-const VALID_VIEWS = new Set([
-  "cartelera",
-  "peliculas",
-  "series",
-  "cabina",
-  "gamificacion",
-  "teatro",
-  "perfil"
-]);
+const VALID_VIEWS = new Set(["cartelera", "peliculas", "series", "cabina", "gamificacion", "teatro", "perfil"]);
 
 function syncGlobalWireIdentityBridge() {
   if (typeof window === "undefined") return;
   window.appState = state;
 
   const id = state?.identity || {};
-  const wallet = String(
-    id.activeNanoAddress || id.nanoAddress || id.wallet || state.activeNanoAddress || ""
-  ).trim();
+  const wallet = String(id.activeNanoAddress || id.nanoAddress || id.wallet || state.activeNanoAddress || "").trim();
   const pgp = String(
-    id.activePgpFingerprint ||
-      id.sovereign?.pgpFingerprint ||
-      id.pgpFingerprint ||
-      state.activePgpFingerprint ||
-      ""
+    id.activePgpFingerprint || id.sovereign?.pgpFingerprint || id.pgpFingerprint || state.activePgpFingerprint || ""
   )
     .replace(/\s+/g, "")
     .toUpperCase();
@@ -196,10 +170,7 @@ async function syncProductionNetworkState() {
         initMagnetSelector();
       }
     } catch (err) {
-      console.warn(
-        "[NANFLIX BOOT] Sincronización de catálogo P2P diferida (usando caché verificada):",
-        err.message
-      );
+      console.warn("[NANFLIX BOOT] Sincronización de catálogo P2P diferida (usando caché verificada):", err.message);
     }
   })();
 
@@ -224,7 +195,9 @@ function registerServiceWorker() {
 
   const register = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("./sw.js");
+      const reg = await navigator.serviceWorker.register("./sw.js", {
+        updateViaCache: "none"
+      });
       console.info("[NANFLIX SW] Activo en ámbito:", reg.scope);
 
       reg.addEventListener("updatefound", () => {

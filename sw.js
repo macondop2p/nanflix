@@ -1,9 +1,9 @@
 /* ========================================================================
    NANFLIX // 35MM - SERVICE WORKER (OFFLINE-FIRST PWA - PRODUCCIÓN)
-   ubicacion: sw.js (raíz de nanflix)
+   ubicacion: nanflix-pwa/sw.js
    ======================================================================== */
 
-const CACHE_VERSION = "nanflix-35mm-v1.2.7";
+const CACHE_VERSION = "nanflix-35mm-v1.3.0";
 const STATIC_CACHE = `static-${CACHE_VERSION}`;
 const VENDOR_CACHE = `vendor-${CACHE_VERSION}`;
 
@@ -68,6 +68,10 @@ const APP_ASSETS = [
   "./js/navigation.js",
   "./js/catalog.js",
   "./js/screening.js",
+  "./js/screening/accounting.js",
+  "./js/screening/settlement.js",
+  "./js/screening/stream-player.js",
+  "./js/screening/projector-ui.js",
   "./js/taquilla.js",
   "./js/gamification.js",
   "./js/profile.js"
@@ -148,12 +152,18 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Nunca servir sw.js desde caché
+  if (url.pathname.endsWith("/sw.js")) {
+    event.respondWith(fetch(new Request(request, { cache: "no-store" })));
+    return;
+  }
+
   // A. Navegación HTML (shortcuts ?view= y protocolos ?magnet= / ?nano=): Network-First
   if (request.mode === "navigate") {
     event.respondWith(
       (async () => {
         try {
-          const networkResponse = await fetch(request);
+          const networkResponse = await fetch(new Request(request, { cache: "no-store" }));
           if (networkResponse && networkResponse.ok && networkResponse.type === "basic") {
             const cache = await caches.open(STATIC_CACHE);
             cache.put("./index.html", networkResponse.clone());
@@ -197,28 +207,28 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // C. Módulos ES (.js): Network-First con respaldo offline en caché
-  if (url.pathname.endsWith(".js")) {
+  // C. Módulos ES (.js) y Hojas de Estilo (.css): Network-First con respaldo offline
+  if (url.pathname.endsWith(".js") || url.pathname.endsWith(".css")) {
     event.respondWith(
       (async () => {
         const cache = await caches.open(STATIC_CACHE);
         try {
-          const networkResponse = await fetch(new Request(request, { cache: "no-cache" }));
+          const networkResponse = await fetch(new Request(request, { cache: "no-store" }));
           if (networkResponse && networkResponse.status === 200 && networkResponse.type === "basic") {
             cache.put(request, networkResponse.clone());
             return networkResponse;
           }
           throw new Error(`HTTP ${networkResponse?.status || "ERR"}`);
         } catch {
-          const cachedModule = await cache.match(request);
-          return cachedModule || new Response("", { status: 504, statusText: "Offline JS Module" });
+          const cachedAsset = await cache.match(request);
+          return cachedAsset || new Response("", { status: 504, statusText: "Offline Asset" });
         }
       })()
     );
     return;
   }
 
-  // D. CSS, manifiesto e iconografía local: Stale-While-Revalidate
+  // D. Manifiesto e iconografía local: Stale-While-Revalidate
   event.respondWith(
     (async () => {
       const cache = await caches.open(STATIC_CACHE);

@@ -91,6 +91,8 @@ function ensurePeerEntry(infoHash, peerKey) {
       peerId: key,
       wallet: "",
       pgpFingerprint: "",
+      trustState: "TRUST_ALLY",
+      isDualVerified: false,
       uploadedPieces: 0,
       downloadedPieces: 0,
       totalPieces: 0,
@@ -147,7 +149,9 @@ export function recordPeerChunkActivity(infoHash, peerId, direction, bytes) {
           peerId: key,
           direction,
           piecesDelta,
-          wallet: entry.wallet || null
+          wallet: entry.wallet || null,
+          pgpFingerprint: entry.pgpFingerprint || null,
+          isDualVerified: Boolean(entry.isDualVerified)
         }
       })
     );
@@ -163,17 +167,23 @@ export function registerPeerWalletInRegistry(infoHash, peerId, wallet, wireRef =
   const entry = ensurePeerEntry(hash, key);
   if (entry) {
     entry.wallet = validWallet;
+    entry.isDualVerified = Boolean(entry.wallet && entry.pgpFingerprint);
     if (wireRef) {
       entry.wire = wireRef;
     }
   }
 }
 
-export function bindWireAccountingAndHandshake(torrent, nanoWireExtension = DEFAULT_NANO_WIRE_EXTENSION) {
+export function bindWireAccountingAndHandshake(
+  torrent,
+  nanoWireExtension = DEFAULT_NANO_WIRE_EXTENSION
+) {
   if (!torrent || torrent._nanflixAccountingBound) return;
   torrent._nanflixAccountingBound = true;
 
-  const embeddedCreator = extractCreatorWalletFromMagnet(torrent.magnetURI);
+  const embeddedCreator =
+    extractCreatorWalletFromMagnet(torrent.magnetURI) ||
+    normalizeNanoWallet(state.activeFilm?.creatorWallet);
 
   const syncCreatorEntry = () => {
     const activeHash = normalizeInfoHash(torrent.infoHash);
@@ -232,6 +242,12 @@ export function bindWireAccountingAndHandshake(torrent, nanoWireExtension = DEFA
             if (!targetEntry.pgpFingerprint && tempEntry.pgpFingerprint) {
               targetEntry.pgpFingerprint = tempEntry.pgpFingerprint;
             }
+            if (tempEntry.trustState && targetEntry.trustState === "TRUST_ALLY") {
+              targetEntry.trustState = tempEntry.trustState;
+            }
+            targetEntry.isDualVerified = Boolean(
+              targetEntry.wallet && targetEntry.pgpFingerprint
+            );
             if (!targetEntry.wire && tempEntry.wire) {
               targetEntry.wire = tempEntry.wire;
             }
@@ -243,16 +259,44 @@ export function bindWireAccountingAndHandshake(torrent, nanoWireExtension = DEFA
 
       if (activeHash) {
         const entry = ensurePeerEntry(activeHash, currentPeerKey);
-        if (entry && !entry.wire) {
+        if (!entry) return;
+
+        const prevWallet = entry.wallet;
+        const prevPgp = entry.pgpFingerprint;
+
+        if (!entry.wire) {
           entry.wire = wire;
         }
         const knownWallet = wire.nanflixPeerWallet || wire.nanflixRemoteNano;
         if (knownWallet) {
           registerPeerWalletInRegistry(activeHash, currentPeerKey, knownWallet, wire);
         }
-        const knownPgp = wire.nanflixPeerPgpFingerprint || wire.ptqviRemotePgp;
-        if (entry && knownPgp && !entry.pgpFingerprint) {
+        const knownPgp =
+          wire.nanflixPeerPgp || wire.nanflixPeerPgpFingerprint || wire.ptqviRemotePgp;
+        if (knownPgp && !entry.pgpFingerprint) {
           entry.pgpFingerprint = String(knownPgp).trim().toUpperCase();
+        }
+        if (wire.nanflixPeerTrust) {
+          entry.trustState = String(wire.nanflixPeerTrust).trim();
+        }
+        entry.isDualVerified = Boolean(entry.wallet && entry.pgpFingerprint);
+
+        if (
+          typeof document !== "undefined" &&
+          (entry.wallet !== prevWallet || entry.pgpFingerprint !== prevPgp)
+        ) {
+          document.dispatchEvent(
+            new CustomEvent("nanflix:peer-verified", {
+              detail: {
+                infoHash: activeHash,
+                peerId: currentPeerKey,
+                wallet: entry.wallet || null,
+                pgpFingerprint: entry.pgpFingerprint || null,
+                trustState: entry.trustState,
+                isDualVerified: entry.isDualVerified
+              }
+            })
+          );
         }
       }
     };

@@ -32,6 +32,12 @@ function normalizeNanoAddress(addr) {
   return String(addr || "").trim().toLowerCase().replace(/^xrb_/, "nano_");
 }
 
+function extractBtihKey(magnetURI) {
+  const raw = String(magnetURI || "").trim();
+  const match = raw.match(/xt=urn:btih:([0-9a-f]{40})/i);
+  return match ? match[1].toLowerCase() : raw.toLowerCase();
+}
+
 function getPtqviApiBase() {
   const settings = getRuntimeSettings();
   const raw = String(
@@ -98,6 +104,15 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 12000) {
     if (err.name === "AbortError") {
       throw new Error(`Tiempo de espera agotado (${timeoutMs / 1000}s) conectando con PTQVI.`);
     }
+    if (
+      typeof window !== "undefined" &&
+      window.location?.protocol === "https:" &&
+      String(url).startsWith("http://")
+    ) {
+      throw new Error(
+        `Bloqueo HTTPS → HTTP hacia ${url}. Abre nanflix-admin en http://localhost/... o verifica que el nodo PTQVI esté activo.`
+      );
+    }
     throw err;
   } finally {
     clearTimeout(timer);
@@ -116,21 +131,21 @@ export async function fetchPtqviNodeInfo(apiBaseUrl = getPtqviApiBase()) {
  * y ordena el inicio de descarga/replicación directa por WebRTC.
  */
 export function payAndNotifyPtqviReplication(params = {}) {
-  const magnetKey = String(params?.reel?.magnetURI || "").trim().toLowerCase();
-  if (!magnetKey) {
+  const dedupeKey = extractBtihKey(params?.reel?.magnetURI);
+  if (!dedupeKey) {
     return Promise.reject(new Error("La bobina no tiene un magnetURI válido para transferir a PTQVI."));
   }
 
-  if (inFlightReplications.has(magnetKey)) {
+  if (inFlightReplications.has(dedupeKey)) {
     logPtqvi("warn", "Orden de replicación ya en curso para esta bobina; reutilizando promesa activa.");
-    return inFlightReplications.get(magnetKey);
+    return inFlightReplications.get(dedupeKey);
   }
 
   const job = executeReplicationFlow(params).finally(() => {
-    inFlightReplications.delete(magnetKey);
+    inFlightReplications.delete(dedupeKey);
   });
 
-  inFlightReplications.set(magnetKey, job);
+  inFlightReplications.set(dedupeKey, job);
   return job;
 }
 
