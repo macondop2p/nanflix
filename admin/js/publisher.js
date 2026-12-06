@@ -1,40 +1,440 @@
-/* ========================================================================
-   NANFLIX // 35MM — FIRMA/CIFRADO PGP, HASH SHA-256 Y SIEMBRA WEBTORRENT
-   ubicacion: nanflix-admin/js/publisher.js(NO BORRAR)
-   ======================================================================== */
+/* ============================================================================
+   NANFLIX ADMIN — FIRMA / CIFRADO PGP, SIEMBRA DE CATÁLOGO Y PUNTERO SHEETS
+   Ubicación: nanflix/admin/js/publisher.js
+   ============================================================================ */
 
 import { ADMIN_CONFIG } from "./config.js";
+import { getRuntimeSettings, getEffectiveTrackers } from "./settings-store.js";
+import { initWebTorrentSeeder } from "./pricing-swarm.js";
+import { logAdmin, isValidNanoAddress } from "./utils.js";
 
-const NANO_REGEX = /^(nano|xrb)_[13][13456789abcdefghijkmnopqrstuwxyz]{59}$/i;
-const DEFAULT_FETCH_TIMEOUT_MS = ADMIN_CONFIG.sheetsApi?.timeoutMs || 15000;
-const DEFAULT_SEED_TIMEOUT_MS = 15000;
+const BTIH_REGEX = /^magnet:\?xt=urn:btih:([a-fA-F0-9]{40}|[a-zA-Z2-7]{32})(?:&|$)/i;
+const LOG_TAG = "[NANFLIX ADMIN // PUBLISHER]";
 
-/* ------------------------------------------------------------------------
-   1. UTILIDADES DE RED Y VALIDACIÓN DE CARTELERA
-   ------------------------------------------------------------------------ */
+function logPublisher(level, message, meta = null) {
+  const logger = console[level] || console.log;
+  if (meta !== null && meta !== undefined) {
+    logger(`${LOG_TAG} ${message}`, meta);
+  } else {
+    logger(`${LOG_TAG} ${message}`);
+  }
+  logAdmin(message);
+}
 
-async function fetchJsonWithTimeout(url, options = {}, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
+function getOpenPgp() {
+  if (!window.openpgp) {
+    throw new Error("La librería openpgp.min.js no está disponible en window.openpgp.");
+  }
+  return window.openpgp;
+}
+
+function getOrCreateAdminTorrentClient() {
+  if (window.adminTorrentClient && !window.adminTorrentClient.destroyed) {
+    return window.adminTorrentClient;
+  }
+  const initialized = initWebTorrentSeeder();
+  if (initialized) {
+    return initialized;
+  }
+  if (!window.WebTorrent) {
+    throw new Error("La librería webtorrent.min.js no está disponible en window.WebTorrent.");
+  }
+  window.adminTorrentClient = new window.WebTorrent();
+  return window.adminTorrentClient;
+}
+
+export async function computeSha256Hex(text) {
+  const data = new TextEncoder().encode(String(text || ""));
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
+ * Consulta las llaves públicas PGP de suscriptores activos en Google Apps Script.
+ */
+export async function fetchActiveRecipientKeys(sheetsEndpoint = "", timeoutMs = 15000) {
+  const settings = getRuntimeSettings();
+  const endpoint = String(sheetsEndpoint || settings.sheetsEndpoint || "").trim();
+  if (!endpoint) {
+    throw new Error("No se ha configurado el endpoint de Google Apps Script (sheetsEndpoint).");
+  }
+
+  const url = new URL(endpoint);
+  url.searchParams.set("action", "getActiveUsers");
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const res = await fetch(url, { ...options, signal: controller.signal });
-    const rawText = await res.text();
+    const res = await fetch(url.toString(), {
+      cache: "no-store",
+      signal: controller.signal
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.ok === false) {
+      throw new Error(data?.error || `Error consultando llaves PGP activas (HTTP ${res.status}).`);
+    }
 
-    let data;
-    try {
-      data = JSON.parse(rawText);
-    } catch (_) {
+    const rawList = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.users)
+        ? data.users
+        : Array.isArray(data?.recipients)
+          ? data.recipients
+          : [];
+
+    return rawList
+      .map((entry) => {
+        if (typeof entry === "string") {
+          return { pgpPublicKey: entry.trim() };
+        }
+        return {
+          ...entry,
+          pgpPublicKey: String(
+            entry?.pgpPublicKey || entry?.publicKey || entry?.pgpKey || ""
+          ).trim()
+        };
+      })
+      .filter((u) => u.pgpPublicKey.includes("BEGIN PGP PUBLIC KEY BLOCK"));
+  } catch (err) {
+    if (err.name === "AbortError") {
+      throw new Error(`Tiempo agotado (${timeoutMs / 1000}s) obteniendo llaves públicas de Sheets.`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Valida la integridad de las bobinas de la cartelera antes de firmar o publicar:
+ * - Título obligatorio
+ * - BTIH válido (40 caracteres hex o 32 caracteres Base32)
+ * - Sin infoHash duplicados en el mismo catálogo
+ * - Wallet del creador válida (si se especifica)
+ */
+export function validateCatalogItems(items = []) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error("La cartelera está vacía. Agrega al menos una bobina antes de publicar.");
+  }
+
+  const seenHashes = new Set();
+
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const item = items[idx] || {};
+    const label = String(item.title || `Bobina #${idx + 1}`).trim();
+
+    if (!String(item.title || "").trim()) {
+      throw new Error(`La bobina #${idx + 1} no tiene título asignado.`);
+    }
+
+    const magnetURI = String(item.magnetURI || "").trim();
+    const btihMatch = magnetURI.match(BTIH_REGEX);
+    if (!btihMatch) {
       throw new Error(
-        `Respuesta no válida de Apps Script (HTTP ${res.status}). Verifica que el Web App esté desplegado para "Cualquier usuario".`
+        `"${label}" tiene un enlace magnetURI o BTIH inválido (se requieren 40 caracteres hex o 32 Base32).`
       );
     }
 
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || `Apps Script devolvió error HTTP ${res.status}.`);
+    const normalizedHash = btihMatch[1].toLowerCase();
+    if (seenHashes.has(normalizedHash)) {
+      throw new Error(`El infoHash "${normalizedHash}" está duplicado en la cartelera ("${label}").`);
+    }
+    seenHashes.add(normalizedHash);
+
+    const creatorWallet = String(item.creatorWallet || "").trim();
+    if (creatorWallet && !isValidNanoAddress(creatorWallet)) {
+      throw new Error(`La billetera Nano del creador en "${label}" es inválida: ${creatorWallet}`);
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Construye, firma (cleartext) o cifra (encrypted) el manifiesto catalog.json.pgp.
+ * Soporta tanto la firma de argumentos de pipeline-controller.js como llamadas directas.
+ */
+export async function buildSignedCatalogPgp({
+  catalogItems,
+  items,
+  version = "v1.0.0",
+  pgpMode = "cleartext",
+  privateKeyArmored = "",
+  passphrase = "",
+  recipientArmoredKeys,
+  viewerPublicKeysArmored,
+  theaterWallet = "",
+  metadata = {}
+} = {}) {
+  const resolvedItems = Array.isArray(catalogItems)
+    ? catalogItems
+    : Array.isArray(items)
+      ? items
+      : [];
+
+  validateCatalogItems(resolvedItems);
+  const openpgp = getOpenPgp();
+
+  const armoredPriv = String(privateKeyArmored || "").trim();
+  if (!armoredPriv) {
+    throw new Error("Falta la llave privada PGP del administrador para firmar el catálogo.");
+  }
+
+  let signingKey = await openpgp.readPrivateKey({ armoredKey: armoredPriv });
+  if (!signingKey.isDecrypted()) {
+    const pass = String(passphrase || "");
+    if (!pass) {
+      throw new Error("La llave privada PGP está protegida con contraseña (passphrase vacía).");
+    }
+    signingKey = await openpgp.decryptKey({
+      privateKey: signingKey,
+      passphrase: pass
+    });
+  }
+
+  const fingerprint = signingKey.getFingerprint().toUpperCase();
+  const cleanTheaterWallet = String(theaterWallet || getRuntimeSettings().theaterWallet || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^xrb_/, "nano_");
+
+  const catalogPayload = {
+    schema: "nanflix-catalog-v1",
+    version: String(version || "v1.0.0"),
+    publishedAt: new Date().toISOString(),
+    signerFingerprint: fingerprint,
+    issuerFingerprint: fingerprint,
+    ...(cleanTheaterWallet ? { theaterWallet: cleanTheaterWallet } : {}),
+    totalReels: resolvedItems.length,
+    ...metadata,
+    catalog: resolvedItems,
+    reels: resolvedItems
+  };
+
+  const jsonPlaintext = JSON.stringify(catalogPayload, null, 2);
+  let armoredOutput = "";
+
+  if (pgpMode === "encrypted") {
+    const validRecipientKeys = [signingKey.toPublic()];
+    const rawViewerKeys = Array.isArray(recipientArmoredKeys)
+      ? recipientArmoredKeys
+      : Array.isArray(viewerPublicKeysArmored)
+        ? viewerPublicKeysArmored
+        : [];
+
+    for (let i = 0; i < rawViewerKeys.length; i += 1) {
+      const armoredPub = String(rawViewerKeys[i] || "").trim();
+      if (!armoredPub) continue;
+
+      try {
+        const parsedKey = await openpgp.readKey({ armoredKey: armoredPub });
+        const expTime = await parsedKey.getExpirationTime().catch(() => null);
+        if (expTime instanceof Date && expTime.getTime() <= Date.now()) {
+          logPublisher(
+            "warn",
+            `Llave pública PGP de espectador #${i + 1} (${parsedKey.getFingerprint().toUpperCase()}) expirada; omitida del cifrado.`
+          );
+          continue;
+        }
+        validRecipientKeys.push(parsedKey);
+      } catch (keyErr) {
+        logPublisher(
+          "warn",
+          `Llave pública PGP de espectador #${i + 1} inválida y omitida: ${keyErr?.message || keyErr}`
+        );
+      }
     }
 
-    return data;
+    const message = await openpgp.createMessage({ text: jsonPlaintext });
+    armoredOutput = await openpgp.encrypt({
+      message,
+      encryptionKeys: validRecipientKeys,
+      signingKeys: signingKey
+    });
+  } else {
+    const message = await openpgp.createCleartextMessage({ text: jsonPlaintext });
+    armoredOutput = await openpgp.sign({
+      message,
+      signingKeys: signingKey
+    });
+  }
+
+  const sha256 = await computeSha256Hex(armoredOutput);
+  const byteLength = new TextEncoder().encode(armoredOutput).byteLength;
+
+  return {
+    armoredOutput,
+    armoredText: armoredOutput,
+    sha256,
+    byteLength,
+    bytes: byteLength,
+    version: catalogPayload.version,
+    pgpMode,
+    signerFingerprint: fingerprint,
+    issuerFingerprint: fingerprint
+  };
+}
+
+/**
+ * Destruye instancias previas de 'catalog.json.pgp' en WebTorrent y siembra la nueva versión.
+ * Soporta tanto `seedCatalogPgpTorrent(armoredText, { trackers })` como `seedCatalogPgpTorrent({ armoredText, trackers })`.
+ */
+export async function seedCatalogPgpTorrent(arg1, arg2 = {}) {
+  const opts = typeof arg1 === "string"
+    ? { armoredText: arg1, ...(arg2 || {}) }
+    : (arg1 || {});
+
+  const content = String(opts.armoredText || opts.armoredOutput || "").trim();
+  const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 15000;
+
+  if (!content) {
+    throw new Error("El contenido firmado catalog.json.pgp está vacío.");
+  }
+
+  const client = getOrCreateAdminTorrentClient();
+  const settings = getRuntimeSettings();
+
+  const announceList = Array.isArray(opts.trackers) && opts.trackers.length > 0
+    ? opts.trackers
+    : getEffectiveTrackers().length > 0
+      ? getEffectiveTrackers()
+      : [
+          settings.dedicatedTracker || ADMIN_CONFIG.dedicatedNode?.trackerWsUrl || "ws://127.0.0.1:8000",
+          "ws://localhost:8000",
+          "wss://tracker.openwebtorrent.com",
+          "wss://tracker.webtorrent.dev"
+        ].filter(Boolean);
+
+  const staleTorrents = [...(client.torrents || [])].filter(
+    (t) => t && t.name === "catalog.json.pgp"
+  );
+  for (const stale of staleTorrents) {
+    await new Promise((resolve) => {
+      try {
+        stale.destroy({ destroyStore: true }, () => resolve());
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  const file = new File([content], "catalog.json.pgp", {
+    type: "application/pgp-signature"
+  });
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let torrentRef = null;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        torrentRef?.destroy?.({ destroyStore: true });
+      } catch {}
+      reject(
+        new Error(
+          `Tiempo de espera agotado (${timeoutMs / 1000}s) sembrando catalog.json.pgp en WebTorrent.`
+        )
+      );
+    }, timeoutMs);
+
+    try {
+      torrentRef = client.seed(file, { announce: announceList }, (torrent) => {
+        if (settled) {
+          try {
+            torrent?.destroy?.({ destroyStore: true });
+          } catch {}
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+
+        resolve({
+          infoHash: torrent.infoHash,
+          magnetURI: torrent.magnetURI,
+          torrent,
+          bytes: file.size,
+          trackers: announceList
+        });
+      });
+
+      torrentRef?.once?.("error", (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      });
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    }
+  });
+}
+
+/**
+ * Publica el puntero maestro hacia Google Apps Script / Sheets evitando preflight CORS.
+ */
+export async function publishPointerToSheets({
+  endpoint = "",
+  sheetsEndpoint = "",
+  version = "",
+  magnetURI = "",
+  sha256 = "",
+  adminSecret = "",
+  adminApiSecret = "",
+  pointerPayload = {},
+  timeoutMs = 15000
+} = {}) {
+  const settings = getRuntimeSettings();
+  const targetEndpoint = String(endpoint || sheetsEndpoint || settings.sheetsEndpoint || "").trim();
+  const resolvedSecret = String(adminSecret || adminApiSecret || settings.adminApiSecret || "").trim();
+
+  if (!targetEndpoint) {
+    throw new Error("No se ha configurado el endpoint de Google Apps Script (sheetsEndpoint).");
+  }
+
+  const normalizedPayload = {
+    ...(version ? { version } : {}),
+    ...(magnetURI ? { magnetURI } : {}),
+    ...(sha256 ? { sha256 } : {}),
+    ...pointerPayload
+  };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    // text/plain evita el preflight OPTIONS en Google Apps Script /exec
+    const res = await fetch(targetEndpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "text/plain;charset=utf-8"
+      },
+      body: JSON.stringify({
+        action: "publishCatalogPointer",
+        adminSecret: resolvedSecret,
+        ...normalizedPayload
+      }),
+      signal: controller.signal
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.ok === false) {
+      throw new Error(data?.error || `Error publicando puntero en Apps Script (HTTP ${res.status})`);
+    }
+
+    return {
+      ok: true,
+      pointer: data.pointer || normalizedPayload,
+      magnetURI: normalizedPayload.magnetURI || ""
+    };
   } catch (err) {
     if (err.name === "AbortError") {
       throw new Error(`Tiempo de espera agotado (${timeoutMs / 1000}s) conectando con Google Apps Script.`);
@@ -45,265 +445,4 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = DEFAULT_FETCH
   }
 }
 
-export function validateCatalogItems(items) {
-  if (!Array.isArray(items) || items.length === 0) {
-    throw new Error("El catálogo debe contener al menos una película o serie.");
-  }
-
-  items.forEach((item, idx) => {
-    const title = String(item?.title || "").trim();
-    if (!title) {
-      throw new Error(`El ítem #${idx + 1} no tiene título.`);
-    }
-
-    const magnetURI = String(item?.magnetURI || "").trim();
-    if (!magnetURI.startsWith("magnet:?xt=urn:btih:")) {
-      throw new Error(`"${title}" tiene un magnetURI inválido (debe empezar por magnet:?xt=urn:btih:).`);
-    }
-
-    const wallet = String(item?.creatorWallet || "").trim();
-    if (!NANO_REGEX.test(wallet)) {
-      throw new Error(`"${title}" tiene una creatorWallet Nano inválida.`);
-    }
-
-    const rate = Number(item?.ratePerMin);
-    if (!Number.isFinite(rate) || rate < 0) {
-      throw new Error(`"${title}" tiene una tarifa ratePerMin inválida.`);
-    }
-  });
-}
-
-/* ------------------------------------------------------------------------
-   2. CONSULTA DE LLAVES PÚBLICAS ACTIVAS EN GOOGLE SHEETS
-   ------------------------------------------------------------------------ */
-
-/**
- * Obtiene las llaves públicas PGP de los espectadores activos desde Google Sheets.
- * @param {string} [endpoint] - URL /exec editable desde la pestaña de Configuración
- */
-export async function fetchActiveRecipientKeys(endpoint = ADMIN_CONFIG.sheetsApi.endpoint) {
-  const cleanEndpoint = String(endpoint || "").trim();
-  if (!cleanEndpoint) {
-    throw new Error("Endpoint de Google Apps Script no configurado.");
-  }
-
-  const separator = cleanEndpoint.includes("?") ? "&" : "?";
-  const url = `${cleanEndpoint}${separator}action=getActivePgpKeys`;
-  const data = await fetchJsonWithTimeout(url, { method: "GET", cache: "no-store" });
-
-  return Array.isArray(data.keys) ? data.keys : [];
-}
-
-/* ------------------------------------------------------------------------
-   3. FIRMA Y CIFRADO PGP (SOPORTE FRASE DE PASO OPCIONAL)
-   ------------------------------------------------------------------------ */
-
-/**
- * Firma (y opcionalmente cifra para múltiples destinatarios) el JSON del catálogo.
- * @param {Object} opts
- * @param {Array} opts.catalogItems
- * @param {string} opts.version
- * @param {string} opts.privateKeyArmored - Clave privada de macondo-claves
- * @param {string} [opts.passphrase] - Frase de paso de Kleopatra (opcional si la llave no tiene)
- * @param {"cleartext"|"encrypted"} [opts.pgpMode]
- * @param {Array<string>} [opts.recipientArmoredKeys]
- * @param {string} [opts.theaterWallet]
- */
-export async function buildSignedCatalogPgp({
-  catalogItems,
-  version,
-  privateKeyArmored,
-  passphrase = "",
-  pgpMode = "cleartext",
-  recipientArmoredKeys = [],
-  theaterWallet = ADMIN_CONFIG.theaterWallet
-}) {
-  const openpgp = window.openpgp;
-  if (!openpgp) {
-    throw new Error("OpenPGP.js no está cargado en nanflix-admin/libs/openpgp.min.js.");
-  }
-
-  validateCatalogItems(catalogItems);
-
-  const importedPrivKey = await openpgp.readPrivateKey({
-    armoredKey: String(privateKeyArmored || "").trim()
-  });
-
-  const actualFp = importedPrivKey.getFingerprint().toUpperCase();
-  if (actualFp !== ADMIN_CONFIG.adminPgp.fingerprint) {
-    throw new Error(
-      `La clave privada cargada (${actualFp}) no corresponde a ${ADMIN_CONFIG.adminPgp.uid} (${ADMIN_CONFIG.adminPgp.fingerprint}).`
-    );
-  }
-
-  // Manejo seguro de frase de paso opcional
-  let signingKey = importedPrivKey;
-  if (!importedPrivKey.isDecrypted()) {
-    if (!passphrase) {
-      throw new Error(
-        "Esta llave privada PGP está protegida con contraseña. Ingresa la frase de paso en Configuración."
-      );
-    }
-    try {
-      signingKey = await openpgp.decryptKey({
-        privateKey: importedPrivKey,
-        passphrase
-      });
-    } catch (decryptErr) {
-      throw new Error(`Frase de paso PGP incorrecta: ${decryptErr.message}`);
-    }
-  }
-
-  const payloadObject = {
-    schema: "nanflix.catalog.v1",
-    version,
-    issuedAt: new Date().toISOString(),
-    signerFingerprint: ADMIN_CONFIG.adminPgp.fingerprint,
-    theaterWallet: String(theaterWallet || ADMIN_CONFIG.theaterWallet).trim(),
-    catalog: catalogItems
-  };
-
-  const jsonString = JSON.stringify(payloadObject, null, 2);
-  const message = await openpgp.createMessage({ text: jsonString });
-
-  if (pgpMode === "encrypted") {
-    const publicKeys = [signingKey.toPublic()];
-    const seenFingerprints = new Set([actualFp]);
-
-    for (const armored of recipientArmoredKeys) {
-      try {
-        if (armored && armored.includes("BEGIN PGP PUBLIC KEY BLOCK")) {
-          const parsedKey = await openpgp.readKey({ armoredKey: armored });
-          const fp = parsedKey.getFingerprint().toUpperCase();
-          if (!seenFingerprints.has(fp)) {
-            seenFingerprints.add(fp);
-            publicKeys.push(parsedKey);
-          }
-        }
-      } catch (_) {
-        // Ignorar entradas corruptas o no-ASCII-armor en la hoja
-      }
-    }
-
-    const encryptedArmored = await openpgp.encrypt({
-      message,
-      encryptionKeys: publicKeys,
-      signingKeys: signingKey
-    });
-
-    return {
-      armoredOutput: encryptedArmored,
-      recipientsCount: publicKeys.length,
-      byteLength: new TextEncoder().encode(encryptedArmored).length
-    };
-  }
-
-  // Modo Cleartext Signed Message
-  const cleartextSigned = await openpgp.sign({
-    message,
-    signingKeys: signingKey
-  });
-
-  return {
-    armoredOutput: cleartextSigned,
-    recipientsCount: 0,
-    byteLength: new TextEncoder().encode(cleartextSigned).length
-  };
-}
-
-/* ------------------------------------------------------------------------
-   4. HASH SHA-256 Y SIEMBRA EN WEBTORRENT
-   ------------------------------------------------------------------------ */
-
-/**
- * Calcula SHA-256 hexadecimal del archivo catalog.json.pgp generado.
- */
-export async function computeSha256Hex(textContent) {
-  const bytes = new TextEncoder().encode(textContent);
-  const hashBuffer = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(hashBuffer))
-    .map(b => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-/**
- * Siembra catalog.json.pgp vía WebTorrent y devuelve el magnetURI activo.
- * @param {string} armoredContent
- * @param {{ client?: Object, trackers?: string[], timeoutMs?: number }} [options]
- */
-export function seedCatalogPgpTorrent(armoredContent, options = {}) {
-  const client = options.client || window.adminTorrentClient;
-  const trackers = Array.isArray(options.trackers) && options.trackers.length > 0
-    ? options.trackers
-    : ADMIN_CONFIG.trackers;
-  const timeoutMs = options.timeoutMs || DEFAULT_SEED_TIMEOUT_MS;
-
-  return new Promise((resolve, reject) => {
-    if (!client) {
-      reject(new Error("Cliente WebTorrent no inicializado en nanflix-admin."));
-      return;
-    }
-
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      reject(new Error(`Tiempo agotado (${timeoutMs / 1000}s) inicializando la siembra WebTorrent.`));
-    }, timeoutMs);
-
-    const blob = new Blob([armoredContent], {
-      type: "application/pgp-encrypted;charset=utf-8"
-    });
-    const file = new File([blob], "catalog.json.pgp", {
-      type: "application/pgp-encrypted"
-    });
-
-    client.seed(file, { announce: trackers }, torrent => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-
-      resolve({
-        magnetURI: torrent.magnetURI,
-        infoHash: torrent.infoHash,
-        torrent
-      });
-    });
-  });
-}
-
-/* ------------------------------------------------------------------------
-   5. PUBLICACIÓN DEL PUNTERO EN GOOGLE SHEETS (Codigo.gs)
-   ------------------------------------------------------------------------ */
-
-/**
- * Envía el nuevo puntero magnético a Google Sheets (Codigo.gs -> updateCatalogPointer).
- */
-export async function publishPointerToSheets({
-  endpoint = ADMIN_CONFIG.sheetsApi.endpoint,
-  version,
-  magnetURI,
-  sha256,
-  adminSecret
-}) {
-  const cleanEndpoint = String(endpoint || "").trim();
-  if (!cleanEndpoint) {
-    throw new Error("Endpoint de Google Apps Script no configurado.");
-  }
-  if (!adminSecret) {
-    throw new Error("Debes ingresar el ADMIN_API_SECRET configurado en Apps Script.");
-  }
-
-  return fetchJsonWithTimeout(cleanEndpoint, {
-    method: "POST",
-    headers: { "Content-Type": "text/plain;charset=utf-8" },
-    body: JSON.stringify({
-      action: "updateCatalogPointer",
-      version,
-      magnetURI,
-      sha256,
-      adminFingerprint: ADMIN_CONFIG.adminPgp.fingerprint,
-      adminSecret
-    })
-  });
-}
+export const publishCatalogPointerToSheets = publishPointerToSheets;

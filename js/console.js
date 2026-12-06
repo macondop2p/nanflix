@@ -1,12 +1,18 @@
 /* ========================================================================
    NANFLIX // 35MM — CONSOLA DE DIAGNÓSTICO EN CABINA (IN-APP CONSOLE)
+   ubicacion: nanflix-pwa/js/console.js
    ======================================================================== */
 
 const MAX_LOGS = 200;
 const logBuffer = [];
 let isInitialized = false;
+let isCapturing = false;
 let activeFilter = "ALL";
 let errorCount = 0;
+
+const SENSITIVE_KEY_REGEX = /(seed|private|secret|mnemonic|pass|pin|key|auth|token)/i;
+const HEX_SEED_64_REGEX = /\b[0-9a-f]{64}\b/gi;
+const PGP_PRIV_BLOCK_REGEX = /-----BEGIN PGP PRIVATE KEY BLOCK-----[\s\S]*?-----END PGP PRIVATE KEY BLOCK-----/g;
 
 const LEVEL_COLORS = {
   INFO: "#EAE6DF",
@@ -16,15 +22,55 @@ const LEVEL_COLORS = {
   ERROR: "#D92525"
 };
 
+function sanitizeSecretText(text) {
+  return String(text || "")
+    .replace(PGP_PRIV_BLOCK_REGEX, "[REDACTED_PGP_PRIVATE_KEY]")
+    .replace(HEX_SEED_64_REGEX, (match) => `${match.slice(0, 6)}…[REDACTED_64HEX]`);
+}
+
+function sanitizeStorageSnapshot() {
+  const safeDump = {};
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i);
+    if (!key) continue;
+    const rawVal = localStorage.getItem(key) || "";
+    if (SENSITIVE_KEY_REGEX.test(key)) {
+      safeDump[key] = "[REDACTED_SECRET]";
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(rawVal);
+      safeDump[key] = JSON.parse(
+        JSON.stringify(parsed, (k, v) => {
+          if (SENSITIVE_KEY_REGEX.test(k)) return "[REDACTED_SECRET]";
+          if (typeof v === "string") return sanitizeSecretText(v);
+          return v;
+        })
+      );
+    } catch {
+      safeDump[key] = sanitizeSecretText(rawVal);
+    }
+  }
+  return safeDump;
+}
+
 function formatArg(arg) {
   if (arg instanceof Error) {
     return `${arg.name}: ${arg.message}${arg.stack ? `\n${arg.stack}` : ""}`;
   }
   if (typeof arg === "object" && arg !== null) {
     try {
-      return JSON.stringify(arg);
+      const seen = new WeakSet();
+      return JSON.stringify(arg, (key, value) => {
+        if (SENSITIVE_KEY_REGEX.test(key)) return "[REDACTED_SECRET]";
+        if (typeof value === "object" && value !== null) {
+          if (seen.has(value)) return "[Objeto circular]";
+          seen.add(value);
+        }
+        return value;
+      });
     } catch {
-      return "[Objeto circular]";
+      return "[Objeto no serializable]";
     }
   }
   return String(arg);
@@ -102,6 +148,7 @@ function injectStyles() {
       display: flex;
       gap: 6px;
       align-items: center;
+      flex-wrap: wrap;
     }
     .nfx-cbtn {
       background: #181818;
@@ -169,6 +216,26 @@ function injectStyles() {
   document.head.appendChild(style);
 }
 
+function createLogRowElement(entry) {
+  const row = document.createElement("div");
+  row.className = "nfx-log-row";
+  row.style.color = LEVEL_COLORS[entry.level] || "#EAE6DF";
+
+  const timeSpan = document.createElement("span");
+  timeSpan.className = "nfx-log-time";
+  timeSpan.textContent = entry.time;
+
+  const badgeSpan = document.createElement("span");
+  badgeSpan.className = "nfx-log-badge";
+  badgeSpan.textContent = `[${entry.level}]`;
+
+  const msgSpan = document.createElement("span");
+  msgSpan.textContent = entry.message;
+
+  row.append(timeSpan, badgeSpan, msgSpan);
+  return row;
+}
+
 function buildConsoleDOM() {
   if (document.getElementById("nfxConsolePanel")) return;
 
@@ -200,7 +267,7 @@ function buildConsoleDOM() {
       <input
         type="text"
         id="nfxConsoleCmd"
-        placeholder="Comando rápido: status | storage | clear-storage | sw"
+        placeholder="Comando: status | p2p | nano | storage | sw | help"
         autocomplete="off"
       />
     </form>
@@ -212,7 +279,10 @@ function buildConsoleDOM() {
   const togglePanel = (force) => {
     const willOpen = typeof force === "boolean" ? force : !panel.classList.contains("open");
     panel.classList.toggle("open", willOpen);
-    if (willOpen) renderLogs();
+    if (willOpen) {
+      renderLogs();
+      panel.querySelector("#nfxConsoleCmd")?.focus();
+    }
   };
 
   toggleBtn.addEventListener("click", () => togglePanel());
@@ -226,10 +296,14 @@ function buildConsoleDOM() {
   });
 
   panel.querySelector("#nfxConsoleCopy").addEventListener("click", async () => {
-    const dump = logBuffer.map((l) => `[${l.time}] [${l.level}] ${l.message}`).join("\n");
+    const visible =
+      activeFilter === "ALL"
+        ? logBuffer
+        : logBuffer.filter((item) => item.level === activeFilter);
+    const dump = visible.map((l) => `[${l.time}] [${l.level}] ${l.message}`).join("\n");
     try {
       await navigator.clipboard.writeText(dump);
-      console.info("[NANFLIX CONSOLE] Registro copiado al portapapeles.");
+      console.info(`[NANFLIX CONSOLE] ${visible.length} línea(s) copiadas al portapapeles.`);
     } catch {
       console.warn("[NANFLIX CONSOLE] No se pudo acceder al portapapeles.");
     }
@@ -264,7 +338,8 @@ function buildConsoleDOM() {
 function updateToggleBadge() {
   const btn = document.getElementById("nfxConsoleToggle");
   if (!btn) return;
-  btn.textContent = errorCount > 0 ? `[LOG ${logBuffer.length} | ERR:${errorCount}]` : `[LOG ${logBuffer.length}]`;
+  btn.textContent =
+    errorCount > 0 ? `[LOG ${logBuffer.length} | ERR:${errorCount}]` : `[LOG ${logBuffer.length}]`;
   btn.style.borderColor = errorCount > 0 ? "#D92525" : "#FF5500";
 }
 
@@ -272,58 +347,85 @@ function renderLogs() {
   const output = document.getElementById("nfxConsoleOutput");
   if (!output) return;
 
-  const filtered = activeFilter === "ALL"
-    ? logBuffer
-    : logBuffer.filter((item) => item.level === activeFilter);
+  const filtered =
+    activeFilter === "ALL"
+      ? logBuffer
+      : logBuffer.filter((item) => item.level === activeFilter);
 
-  output.innerHTML = filtered
-    .map(
-      (entry) => `
-      <div class="nfx-log-row" style="color:${LEVEL_COLORS[entry.level] || "#EAE6DF"}">
-        <span class="nfx-log-time">${entry.time}</span>
-        <span class="nfx-log-badge">[${entry.level}]</span>
-        <span>${escapeHtml(entry.message)}</span>
-      </div>`
-    )
-    .join("");
+  const fragment = document.createDocumentFragment();
+  for (const entry of filtered) {
+    fragment.appendChild(createLogRowElement(entry));
+  }
 
+  output.replaceChildren(fragment);
   output.scrollTop = output.scrollHeight;
 }
 
-function escapeHtml(str) {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+function appendLogEntryToDOM(entry, shifted) {
+  const output = document.getElementById("nfxConsoleOutput");
+  if (!output) return;
+
+  if (shifted && output.firstChild) {
+    output.removeChild(output.firstChild);
+  }
+
+  if (activeFilter !== "ALL" && entry.level !== activeFilter) return;
+
+  const isNearBottom =
+    output.scrollHeight - output.scrollTop - output.clientHeight < 48;
+
+  output.appendChild(createLogRowElement(entry));
+
+  if (isNearBottom) {
+    output.scrollTop = output.scrollHeight;
+  }
 }
 
 function pushEntry(level, args) {
-  const message = args.map(formatArg).join(" ");
-  logBuffer.push({
-    time: getTimestamp(),
-    level,
-    message
-  });
+  if (isCapturing) return;
+  isCapturing = true;
 
-  if (logBuffer.length > MAX_LOGS) {
-    logBuffer.shift();
-  }
+  try {
+    const message = args.map(formatArg).join(" ");
+    const entry = {
+      time: getTimestamp(),
+      level,
+      message
+    };
 
-  if (level === "ERROR") {
-    errorCount += 1;
-  }
+    logBuffer.push(entry);
 
-  updateToggleBadge();
+    let shifted = false;
+    if (logBuffer.length > MAX_LOGS) {
+      logBuffer.shift();
+      shifted = true;
+    }
 
-  const panel = document.getElementById("nfxConsolePanel");
-  if (panel?.classList.contains("open")) {
-    renderLogs();
+    if (level === "ERROR") {
+      errorCount += 1;
+    }
+
+    updateToggleBadge();
+
+    const panel = document.getElementById("nfxConsolePanel");
+    if (panel?.classList.contains("open")) {
+      appendLogEntryToDOM(entry, shifted);
+    }
+  } finally {
+    isCapturing = false;
   }
 }
 
-function runQuickCommand(cmd) {
-  console.log(`> ${cmd}`);
-  switch (cmd.toLowerCase()) {
+function runQuickCommand(rawCmd) {
+  console.log(`> ${rawCmd}`);
+  const normalized = rawCmd.trim().toLowerCase();
+
+  switch (normalized) {
+    case "help":
+      console.info(
+        "[COMANDOS] status | p2p | nano | storage | clear-storage --confirm | sw"
+      );
+      break;
     case "status":
       console.info("[DIAGNÓSTICO]", {
         url: window.location.href,
@@ -332,20 +434,59 @@ function runQuickCommand(cmd) {
         viewport: `${window.innerWidth}x${window.innerHeight}`
       });
       break;
+    case "p2p": {
+      const telemetry = window.NanflixP2P?.getGlobalSwarmTelemetry?.() || null;
+      const client = window.nanflixTorrentClient || window.wtClient;
+      const torrents = Array.isArray(client?.torrents)
+        ? client.torrents.map((t) => ({
+            infoHash: String(t.infoHash || "").slice(0, 12),
+            peers: t.numPeers || 0,
+            progress: `${((t.progress || 0) * 100).toFixed(1)}%`,
+            paused: Boolean(t.paused)
+          }))
+        : [];
+      console.info("[SWARM P2P]", { telemetry, torrents });
+      break;
+    }
+    case "nano": {
+      const appState = window.appState || {};
+      const id = appState.identity || {};
+      console.info("[IDENTIDAD NANO / PTQVI]", {
+        provisioned: Boolean(id.provisioned),
+        mode: id.mode || "SIMPLE",
+        trustState: id.trustState || "TRUST_ALLY",
+        address: id.activeNanoAddress || localStorage.getItem("nanflix_nano_address") || "(sin activar)",
+        pgpFingerprint: id.activePgpFingerprint || localStorage.getItem("nanflix_pgp_fingerprint") || "(sin PGP)",
+        balanceXno: appState.balance ?? 0
+      });
+      break;
+    }
     case "storage":
-      console.info("[LOCALSTORAGE]", { ...localStorage });
+      console.info("[LOCALSTORAGE SANITIZADO]", sanitizeStorageSnapshot());
       break;
     case "clear-storage":
+      console.warn(
+        "[LOCALSTORAGE] Operación protegida. Ejecuta 'clear-storage --confirm' para borrar la sesión local."
+      );
+      break;
+    case "clear-storage --confirm":
       localStorage.clear();
-      console.warn("[LOCALSTORAGE] Sesión local eliminada. Recarga para reiniciar.");
+      console.warn("[LOCALSTORAGE] Sesión local eliminada. Recarga la página para reiniciar.");
       break;
     case "sw":
-      navigator.serviceWorker?.getRegistrations().then((regs) => {
-        console.info("[SERVICE WORKERS]", regs.map((r) => ({ scope: r.scope, active: Boolean(r.active) })));
+      if (!navigator.serviceWorker) {
+        console.warn("[SERVICE WORKERS] API no disponible en este contexto.");
+        break;
+      }
+      navigator.serviceWorker.getRegistrations().then((regs) => {
+        console.info(
+          "[SERVICE WORKERS]",
+          regs.map((r) => ({ scope: r.scope, active: Boolean(r.active) }))
+        );
       });
       break;
     default:
-      console.warn(`Comando desconocido: "${cmd}". Usa: status | storage | clear-storage | sw`);
+      console.warn(`Comando desconocido: "${rawCmd}". Escribe "help" para ver opciones.`);
   }
 }
 
@@ -356,7 +497,6 @@ export function initConsole() {
   if (isInitialized) return;
   isInitialized = true;
 
-  // Interceptar métodos nativos de console
   const methods = ["log", "info", "warn", "error", "debug"];
   methods.forEach((method) => {
     const original = console[method].bind(console);
@@ -366,10 +506,20 @@ export function initConsole() {
     };
   });
 
-  // Capturar errores globales y promesas rechazadas
-  window.addEventListener("error", (event) => {
-    pushEntry("ERROR", [`[UNCAUGHT] ${event.message} (${event.filename}:${event.lineno})`]);
-  });
+  window.addEventListener(
+    "error",
+    (event) => {
+      if (event.target && event.target !== window) {
+        const src = event.target.src || event.target.href || event.target.tagName;
+        pushEntry("ERROR", [`[RESOURCE ERROR] Fallo al cargar recurso: ${src}`]);
+        return;
+      }
+      pushEntry("ERROR", [
+        `[UNCAUGHT] ${event.message} (${event.filename || "inline"}:${event.lineno || 0})`
+      ]);
+    },
+    true
+  );
 
   window.addEventListener("unhandledrejection", (event) => {
     pushEntry("ERROR", ["[PROMISE REJECTED]", event.reason]);

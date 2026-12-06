@@ -1,8 +1,9 @@
 /* ========================================================================
    NANFLIX // 35MM — MOTOR P2P, TARIFA NODO DEDICADO E INSPECCIÓN DE CHUNKS
-   ubicacion: nanflix-admin/js/pricing-swarm.js
+   ubicacion: nanflix/admin/js/pricing-swarm.js
    ======================================================================== */
 
+import { ADMIN_CONFIG } from "./config.js";
 import {
   $,
   WIRE_CHUNK_BYTES,
@@ -20,15 +21,45 @@ import {
 } from "./settings-store.js";
 
 const DEFAULT_INSPECT_TIMEOUT_MS = 15000;
+const STATUS_FETCH_TIMEOUT_MS = 2500;
 const INSPECT_CONCURRENCY = 3;
 const VISIBLE_XNO_DECIMALS = 6;
 const MAGNET_BTIH_REGEX = /^magnet:\?xt=urn:btih:([a-f0-9]{40}|[a-z2-7]{32})/i;
 const PGP_FINGERPRINT_40_REGEX = /^[A-F0-9]{40}$/;
 const FALLBACK_ADMIN_FINGERPRINT = "0000000000000000000000000000000000000001";
 
+const inFlightInspections = new Map();
+
 function extractInfoHashFromMagnet(magnetURI) {
   const match = String(magnetURI || "").trim().match(MAGNET_BTIH_REGEX);
   return match ? match[1].toLowerCase() : "";
+}
+
+function resolveCabinWalletAddress(settings) {
+  const raw =
+    settings?.theaterWallet ||
+    sessionStorage.getItem("nanflix_admin_nano_addr") ||
+    localStorage.getItem("nanflix_admin_nano_addr") ||
+    "";
+  return String(raw)
+    .trim()
+    .toLowerCase()
+    .replace(/^xrb_/, "nano_");
+}
+
+function resolveAdminPgpFingerprint(settings) {
+  const candidates = [
+    settings?.adminFingerprint,
+    ADMIN_CONFIG?.adminPgp?.fingerprint,
+    FALLBACK_ADMIN_FINGERPRINT
+  ];
+  for (const candidate of candidates) {
+    const clean = String(candidate || "").replace(/\s+/g, "").toUpperCase();
+    if (PGP_FINGERPRINT_40_REGEX.test(clean)) {
+      return clean;
+    }
+  }
+  return FALLBACK_ADMIN_FINGERPRINT;
 }
 
 /**
@@ -44,20 +75,17 @@ function createAdminBep10Extension() {
 
   NanflixAdminWireExtension.prototype.name = "nanflix_xno_wire";
 
-  NanflixAdminWireExtension.prototype.onExtendedHandshake = function () {
-    const settings = getRuntimeSettings();
-    const wallet = String(settings.theaterWallet || "")
-      .trim()
-      .toLowerCase()
-      .replace(/^xrb_/, "nano_");
-    const rawFp = String(settings.adminFingerprint || "")
-      .replace(/\s+/g, "")
-      .toUpperCase();
-    const pgpFingerprint = PGP_FINGERPRINT_40_REGEX.test(rawFp)
-      ? rawFp
-      : FALLBACK_ADMIN_FINGERPRINT;
+  NanflixAdminWireExtension.prototype.onExtendedHandshake = function (handshake) {
+    const peerSupportsExt =
+      Boolean(handshake?.m?.nanflix_xno_wire) ||
+      Boolean(this._wire?.peerExtendedMapping?.nanflix_xno_wire);
+    if (!peerSupportsExt) return;
 
+    const settings = getRuntimeSettings();
+    const wallet = resolveCabinWalletAddress(settings);
     if (!wallet) return;
+
+    const pgpFingerprint = resolveAdminPgpFingerprint(settings);
 
     try {
       const payload = JSON.stringify({
@@ -108,6 +136,8 @@ export function initWebTorrentSeeder() {
     window.adminTorrentClient.on("error", err => {
       logAdmin(`Aviso motor WebTorrent admin: ${err?.message || err}`);
     });
+  } else if (Array.isArray(window.adminTorrentClient.torrents)) {
+    window.adminTorrentClient.torrents.forEach(attachAdminBep10ToTorrent);
   }
 
   const trackers = getEffectiveTrackers();
@@ -117,36 +147,55 @@ export function initWebTorrentSeeder() {
   return window.adminTorrentClient;
 }
 
+async function fetchJsonWithTimeout(url, headers = {}, timeoutMs = STATUS_FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      cache: "no-store",
+      headers,
+      signal: controller.signal
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function syncDedicatedNodeChunkRate() {
   const settings = getRuntimeSettings();
   const seederUrl = String(settings.dedicatedSeederApi || "").trim().replace(/\/+$/, "");
   if (!seederUrl) return Number(settings.pricePerChunkXno) || XNO_PER_CHK;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2500);
+  const ptqviToken = String(
+    sessionStorage.getItem("ptqvi_admin_token") ||
+    localStorage.getItem("ptqvi_admin_token") ||
+    ""
+  ).trim();
+  const headers = ptqviToken ? { "X-PTQVI-Token": ptqviToken } : {};
 
-  try {
-    const res = await fetch(`${seederUrl}/status`, { signal: controller.signal });
-    if (res.ok) {
-      const data = await res.json();
-      const remoteRate = Number(
-        data?.pricePerPieceXno ??
-        data?.ratePerChunkXno ??
-        data?.p2p?.pricePerPieceXno
+  let data = await fetchJsonWithTimeout(`${seederUrl}/status`, headers);
+  if (!data && !/\/api$/i.test(seederUrl)) {
+    data = await fetchJsonWithTimeout(`${seederUrl}/api/status`, headers);
+  }
+
+  if (data) {
+    const remoteRate = Number(
+      data?.pricePerPieceXno ??
+      data?.ratePerChunkXno ??
+      data?.p2p?.pricePerPieceXno
+    );
+    if (Number.isFinite(remoteRate) && remoteRate > 0) {
+      setRuntimePricePerChunk(remoteRate);
+      if ($("pricePerChunkInput")) $("pricePerChunkInput").value = remoteRate;
+      const chkPerChunk = xnoToChk(remoteRate);
+      logAdmin(
+        `Tarifa sincronizada desde Nodo Dedicado: ${chkPerChunk} CHK (${remoteRate} XNO) / chunk de 16 KB.`
       );
-      if (Number.isFinite(remoteRate) && remoteRate > 0) {
-        setRuntimePricePerChunk(remoteRate);
-        if ($("pricePerChunkInput")) $("pricePerChunkInput").value = remoteRate;
-        const chkPerChunk = xnoToChk(remoteRate);
-        logAdmin(
-          `Tarifa sincronizada desde Nodo Dedicado: ${chkPerChunk} CHK (${remoteRate} XNO) / chunk de 16 KB.`
-        );
-      }
     }
-  } catch (_) {
-    // Nodo dedicado local opcional: conserva tarifa configurada en pestaña 2
-  } finally {
-    clearTimeout(timer);
   }
 
   return Number(getRuntimeSettings().pricePerChunkXno) || XNO_PER_CHK;
@@ -161,7 +210,7 @@ export function computeChunkPricingMetrics({ totalBytes, durationMinutes, priceP
     : Number(getRuntimeSettings().pricePerChunkXno) || XNO_PER_CHK;
 
   const totalChunks16KB = Math.ceil(safeBytes / WIRE_CHUNK_BYTES);
-  const chkPerChunk = Math.max(1, xnoToChk(ratePerChunk));
+  const chkPerChunk = ratePerChunk > 0 ? Math.max(1, xnoToChk(ratePerChunk)) : 0;
   const totalChk = totalChunks16KB * chkPerChunk;
   const chkPerMin = Math.round(totalChk / safeMinutes);
 
@@ -185,17 +234,21 @@ export function computeChunkPricingMetrics({ totalBytes, durationMinutes, priceP
 }
 
 export function inspectTorrentMetadata(magnetURI, timeoutMs = DEFAULT_INSPECT_TIMEOUT_MS) {
-  return new Promise((resolve, reject) => {
+  const cleanMagnet = String(magnetURI || "").trim();
+  const expectedHash = extractInfoHashFromMagnet(cleanMagnet);
+
+  if (!expectedHash) {
+    return Promise.reject(new Error("El magnetURI de la bobina no es válido."));
+  }
+
+  if (inFlightInspections.has(expectedHash)) {
+    return inFlightInspections.get(expectedHash);
+  }
+
+  const inspectionPromise = new Promise((resolve, reject) => {
     const client = window.adminTorrentClient;
     if (!client || client.destroyed) {
       reject(new Error("Cliente WebTorrent administrativo no inicializado."));
-      return;
-    }
-
-    const cleanMagnet = String(magnetURI || "").trim();
-    const expectedHash = extractInfoHashFromMagnet(cleanMagnet);
-    if (!expectedHash) {
-      reject(new Error("El magnetURI de la bobina no es válido."));
       return;
     }
 
@@ -285,15 +338,22 @@ export function inspectTorrentMetadata(magnetURI, timeoutMs = DEFAULT_INSPECT_TI
       return;
     }
 
-    addedTorrent = client.add(cleanMagnet, { announce: trackers }, torrent => {
-      extractAndCleanup(torrent, true);
-    });
+    addedTorrent = client.add(
+      cleanMagnet,
+      { announce: trackers, deselect: true },
+      torrent => extractAndCleanup(torrent, true)
+    );
 
     if (addedTorrent && typeof addedTorrent.once === "function") {
       addedTorrent.once("metadata", () => extractAndCleanup(addedTorrent, true));
       addedTorrent.once("error", err => failWith(err));
     }
+  }).finally(() => {
+    inFlightInspections.delete(expectedHash);
   });
+
+  inFlightInspections.set(expectedHash, inspectionPromise);
+  return inspectionPromise;
 }
 
 async function runWithConcurrency(tasks, concurrency = INSPECT_CONCURRENCY) {
@@ -315,7 +375,7 @@ export async function recalculateCatalogPricingFromTorrents(catalogItems) {
 
   const tasks = catalogItems.map((item, idx) => async () => {
     const parsedHash = extractInfoHashFromMagnet(item.magnetURI);
-    const hasRealHash = Boolean(parsedHash) && !/^0+$/.test(parsedHash);
+    const hasRealHash = Boolean(parsedHash) && !/^(0+|a+)$/i.test(parsedHash);
     let totalBytes = Number(item.totalBytes) || 0;
 
     if (hasRealHash) {

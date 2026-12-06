@@ -1,598 +1,594 @@
-/* ========================================================================
-   NANFLIX // 35MM — BILLETERA OPERATIVA NANO (XNO) Y FIRMA DE BLOQUES ADMIN
-   ubicacion: nanflix-admin/js/admin-wallet.js
-   ======================================================================== */
+/* ============================================================================
+   NANFLIX ADMIN — BILLETERA NANO (XNO) CLIENT-SIDE, RPC Y FIRMA ED25519
+   Ubicación: nanflix/admin/js/admin-wallet.js
+   ============================================================================ */
 
-import { logAdmin, isValidNanoAddress } from "./utils.js";
+import { ADMIN_CONFIG } from "./config.js";
 import { getRuntimeSettings } from "./settings-store.js";
+import { logAdmin, isValidNanoAddress } from "./utils.js";
 
 const SESSION_SEED_KEY = "nanflix_admin_nano_seed";
-const SESSION_KEYTYPE_KEY = "nanflix_admin_nano_keytype"; // "seed" | "privateKey"
+const SESSION_KEYTYPE_KEY = "nanflix_admin_nano_keytype";
 const SESSION_INDEX_KEY = "nanflix_admin_nano_index";
+const SESSION_ADDR_KEY = "nanflix_admin_nano_addr";
 const LOCAL_ADDR_KEY = "nanflix_admin_nano_addr";
-
-const FALLBACK_RPC_ENDPOINTS = Object.freeze([
-  "https://rpc.nano.to",
-  "https://nano.app/api/rpc",
-  "https://nodes.nanolify.com/0"
-]);
-
-const LOGICAL_RPC_ERROR_REGEX =
-  /^(Account not found|Insufficient balance|Fork|Old block|Gap previous block|Invalid signature|Invalid work|Block is invalid|Bad account number)/i;
-
-const HEX_64_REGEX = /^[0-9a-fA-F]{64}$/;
-const HEX_128_REGEX = /^[0-9a-fA-F]{128}$/;
+const RAW_PER_XNO = 1000000000000000000000000000000n;
+const ZERO_FRONTIER = "0000000000000000000000000000000000000000000000000000000000000000";
 const LOG_TAG = "[NANFLIX ADMIN // WALLET]";
 
-let sendLockPromise = Promise.resolve();
+// Cola de serialización para evitar forks de frontier en transacciones consecutivas
+let walletTxQueue = Promise.resolve();
 
-function logWallet(level, message, { ui = false, meta = null } = {}) {
+function enqueueWalletTx(taskFn) {
+  const run = walletTxQueue.then(() => taskFn());
+  walletTxQueue = run.catch(() => {});
+  return run;
+}
+
+function logWallet(level, message, meta = null) {
   const logger = console[level] || console.log;
   if (meta !== null && meta !== undefined) {
     logger(`${LOG_TAG} ${message}`, meta);
   } else {
     logger(`${LOG_TAG} ${message}`);
   }
-  if (ui) {
-    logAdmin(message);
+  logAdmin(message);
+}
+
+function getNanocurrencyLib() {
+  const lib = window.nanocurrency || window.NanocurrencyWeb || null;
+  if (!lib) {
+    throw new Error("La librería nanocurrency.min.js no está cargada en el navegador.");
   }
+  return lib;
 }
 
-function shortAddr(addr) {
-  const str = String(addr || "");
-  return str.length >= 18 ? `${str.slice(0, 12)}...${str.slice(-6)}` : str;
-}
-
-function normalizeNanoAddress(addr) {
+export function normalizeNanoAddress(addr) {
   return String(addr || "").trim().toLowerCase().replace(/^xrb_/, "nano_");
 }
 
-function normalizeAccountIndex(idx) {
-  const parsed = Number.parseInt(String(idx ?? "0"), 10);
-  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 1000 ? parsed : 0;
-}
-
-function isStrictAdminNanoAddress(addr) {
-  const normalized = normalizeNanoAddress(addr);
-  if (!isValidNanoAddress(normalized)) return false;
-  const nanoLib = getNanoCryptoLib();
-  if (typeof nanoLib?.tools?.validateAddress === "function") {
-    return nanoLib.tools.validateAddress(normalized);
-  }
-  if (typeof nanoLib?.checkAddress === "function") {
-    return nanoLib.checkAddress(normalized);
-  }
-  return true;
-}
-
-/* ------------------------------------------------------------------------
-   1. DETECCIÓN DE LIBRERÍA CRIPTOGRÁFICA Y CONVERSIÓN EXACTA RAW (10^30)
-   ------------------------------------------------------------------------ */
-
-function getNanoCryptoLib() {
-  if (typeof window !== "undefined") {
-    if (window.NanocurrencyWeb) return window.NanocurrencyWeb;
-    if (window.nanocurrency) return window.nanocurrency;
-    if (window.NanoCurrency) return window.NanoCurrency;
-  }
-  return null;
-}
-
 /**
- * Convierte un monto decimal en XNO (number o string) a BigInt RAW exacto (1 XNO = 10^30 RAW)
- * sin errores de coma flotante ni notación científica.
+ * Convierte cualquier monto XNO (decimal o notación científica como 1.8e-8) a raw BigInt
+ * sin ruido binario IEEE-754.
  */
 export function xnoToRawBigInt(amountXno) {
   if (amountXno === null || amountXno === undefined) return 0n;
-  let str = String(amountXno).trim();
-  if (!str) return 0n;
+  const str = String(amountXno).trim();
+  const match = str.match(/^\+?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/);
+  if (!match) return 0n;
 
-  if (/e/i.test(str)) {
-    const num = Number(str);
-    if (!Number.isFinite(num) || num <= 0) return 0n;
-    str = num.toFixed(30);
-  }
+  const [, whole, frac = "", expStr] = match;
+  const exp = expStr ? Number.parseInt(expStr, 10) : 0;
+  const digits = whole + frac;
+  const decimalPos = whole.length + exp;
+  const targetLen = decimalPos + 30;
 
-  if (!/^\d+(?:\.\d+)?$/.test(str)) return 0n;
-  const [whole, frac = ""] = str.split(".");
-  return BigInt(whole + frac.padEnd(30, "0").slice(0, 30));
+  if (targetLen <= 0) return 0n;
+  const rawDigits = targetLen >= digits.length
+    ? digits.padEnd(targetLen, "0")
+    : digits.slice(0, targetLen);
+
+  return BigInt(rawDigits || "0");
 }
 
-export function rawToXnoNumber(rawStr, decimals = 6) {
+/**
+ * Formatea un raw BigInt (o string numérico) a cadena decimal XNO sin pérdida de precisión.
+ */
+export function rawBigIntToXnoString(rawValue, decimals = 11) {
   try {
-    const raw = BigInt(String(rawStr || "0"));
-    if (raw <= 0n) return 0;
-    const padded = raw.toString().padStart(31, "0");
-    const whole = padded.slice(0, -30);
-    const frac = padded.slice(-30);
-    return Number(Number(`${whole}.${frac}`).toFixed(decimals));
+    const raw = typeof rawValue === "bigint" ? rawValue : BigInt(String(rawValue || "0").trim() || "0");
+    const isNeg = raw < 0n;
+    const abs = isNeg ? -raw : raw;
+    const whole = abs / RAW_PER_XNO;
+    if (decimals <= 0) {
+      return `${isNeg ? "-" : ""}${whole}`;
+    }
+    const frac = (abs % RAW_PER_XNO).toString().padStart(30, "0").slice(0, decimals);
+    const trimmedFrac = frac.replace(/0+$/, "") || "0";
+    return `${isNeg ? "-" : ""}${whole}.${trimmedFrac}`;
   } catch {
-    return 0;
+    return "0";
   }
-}
-
-/* ------------------------------------------------------------------------
-   2. DERIVACIÓN DE LLAVES ED25519 / BLAKE2B (64 HEX, 128 HEX, MNEMÓNICO O PK)
-   ------------------------------------------------------------------------ */
-
-/**
- * Deriva dirección pública y llave privada desde semilla legacy (64 hex),
- * semilla BIP39 (128 hex), frase mnemónica de 24 palabras o clave privada directa (64 hex).
- */
-export function deriveAdminNanoAccount(seedOrMnemonic, accountIndex = 0, { keyType = "seed" } = {}) {
-  const nanoLib = getNanoCryptoLib();
-  if (!nanoLib) {
-    logWallet("error", "Librería nanocurrency.min.js no detectada en window.");
-    throw new Error("Librería nanocurrency.min.js no cargada en nanflix-admin.");
-  }
-
-  const input = String(seedOrMnemonic || "").trim();
-  if (!input) {
-    logWallet("warn", "Intento de derivación con credencial Nano vacía.");
-    throw new Error("Semilla, clave privada o frase mnemónica vacía.");
-  }
-
-  const safeIndex = normalizeAccountIndex(accountIndex);
-
-  // Caso especial: llave privada Ed25519 directa de 64 caracteres hex
-  if (keyType === "privateKey") {
-    if (!HEX_64_REGEX.test(input)) {
-      throw new Error("La clave privada Nano debe tener exactamente 64 caracteres hexadecimales.");
-    }
-    const privateKey = input.toUpperCase();
-    if (typeof nanoLib.derivePublicKey === "function" && typeof nanoLib.deriveAddress === "function") {
-      const publicKey = nanoLib.derivePublicKey(privateKey);
-      const address = normalizeNanoAddress(nanoLib.deriveAddress(publicKey, { useNanoPrefix: true }));
-      logWallet("debug", `Cuenta derivada vía Clave Privada directa: ${shortAddr(address)}`);
-      return { seed: privateKey, keyType: "privateKey", accountIndex: 0, privateKey, publicKey, address };
-    }
-    if (nanoLib.tools?.publicKey && nanoLib.tools?.address) {
-      const publicKey = nanoLib.tools.publicKey(privateKey);
-      const address = normalizeNanoAddress(nanoLib.tools.address(publicKey));
-      logWallet("debug", `Cuenta derivada vía Clave Privada directa (tools): ${shortAddr(address)}`);
-      return { seed: privateKey, keyType: "privateKey", accountIndex: 0, privateKey, publicKey, address };
-    }
-    throw new Error("La librería Nano cargada no soporta derivación desde clave privada directa.");
-  }
-
-  // Soporte para nanocurrency-web (window.NanocurrencyWeb)
-  if (nanoLib.wallet) {
-    if (input.includes(" ") && typeof nanoLib.wallet.fromMnemonic === "function") {
-      const restored = nanoLib.wallet.fromMnemonic(input.toLowerCase());
-      const acc = safeIndex === 0
-        ? restored.accounts[0]
-        : nanoLib.wallet.accounts(restored.seed, safeIndex, safeIndex)[0];
-      const address = normalizeNanoAddress(acc.address);
-      logWallet("debug", `Cuenta derivada vía BIP39 Mnemónico (idx ${safeIndex}): ${shortAddr(address)}`);
-      return {
-        seed: restored.seed.toUpperCase(),
-        keyType: "seed",
-        accountIndex: safeIndex,
-        privateKey: acc.privateKey,
-        publicKey: acc.publicKey,
-        address
-      };
-    }
-
-    if (HEX_128_REGEX.test(input)) {
-      const seed128 = input.toUpperCase();
-      const [acc] = nanoLib.wallet.accounts(seed128, safeIndex, safeIndex);
-      const address = normalizeNanoAddress(acc.address);
-      logWallet("debug", `Cuenta derivada vía BIP39 Seed 128-hex (idx ${safeIndex}): ${shortAddr(address)}`);
-      return {
-        seed: seed128,
-        keyType: "seed",
-        accountIndex: safeIndex,
-        privateKey: acc.privateKey,
-        publicKey: acc.publicKey,
-        address
-      };
-    }
-
-    if (HEX_64_REGEX.test(input)) {
-      const seed64 = input.toUpperCase();
-      const acc = typeof nanoLib.wallet.legacyAccounts === "function"
-        ? nanoLib.wallet.legacyAccounts(seed64, safeIndex, safeIndex)[0]
-        : nanoLib.wallet.fromLegacySeed(seed64).accounts[0];
-      const address = normalizeNanoAddress(acc.address);
-      logWallet("debug", `Cuenta derivada vía Legacy Seed 64-hex (idx ${safeIndex}): ${shortAddr(address)}`);
-      return {
-        seed: seed64,
-        keyType: "seed",
-        accountIndex: safeIndex,
-        privateKey: acc.privateKey,
-        publicKey: acc.publicKey,
-        address
-      };
-    }
-  }
-
-  // Soporte para nanocurrency standalone (window.nanocurrency)
-  if (HEX_64_REGEX.test(input) && typeof nanoLib.deriveSecretKey === "function") {
-    const seed64 = input.toUpperCase();
-    const privateKey = nanoLib.deriveSecretKey(seed64, safeIndex);
-    const publicKey = nanoLib.derivePublicKey(privateKey);
-    const address = normalizeNanoAddress(nanoLib.deriveAddress(publicKey, { useNanoPrefix: true }));
-    logWallet("debug", `Cuenta derivada vía nanocurrency standalone (idx ${safeIndex}): ${shortAddr(address)}`);
-    return { seed: seed64, keyType: "seed", accountIndex: safeIndex, privateKey, publicKey, address };
-  }
-
-  logWallet("warn", "Formato de credencial rechazado (no coincide con 64-hex, 128-hex ni 24 palabras).");
-  throw new Error("Formato de semilla Nano inválido (usa 64 hex, 128 hex o 24 palabras).");
-}
-
-/**
- * Guarda la credencial operativa en sessionStorage (volátil hasta cerrar pestaña)
- * y su dirección derivada en localStorage.
- */
-export function unlockAdminNanoWalletInSession(seedOrMnemonic, accountIndex = 0, options = {}) {
-  const keyType = options.keyType === "privateKey" ? "privateKey" : "seed";
-  const safeIndex = normalizeAccountIndex(accountIndex);
-  const derived = deriveAdminNanoAccount(seedOrMnemonic, safeIndex, { keyType });
-
-  sessionStorage.setItem(SESSION_SEED_KEY, derived.seed);
-  sessionStorage.setItem(SESSION_KEYTYPE_KEY, derived.keyType);
-  sessionStorage.setItem(SESSION_INDEX_KEY, String(derived.accountIndex));
-  localStorage.setItem(LOCAL_ADDR_KEY, derived.address);
-
-  // Soltar referencia de llave privada en memoria
-  derived.privateKey = null;
-
-  logWallet(
-    "info",
-    `Billetera operativa Nano desbloqueada en sesión: ${shortAddr(derived.address)} (idx ${derived.accountIndex})`,
-    { ui: true, meta: { address: derived.address, accountIndex: derived.accountIndex, keyType: derived.keyType } }
-  );
-  return { address: derived.address, publicKey: derived.publicKey, accountIndex: derived.accountIndex };
-}
-
-export function lockAdminNanoWalletSession() {
-  sessionStorage.removeItem(SESSION_SEED_KEY);
-  sessionStorage.removeItem(SESSION_KEYTYPE_KEY);
-  sessionStorage.removeItem(SESSION_INDEX_KEY);
-  logWallet("info", "Credencial Nano operativa eliminada de la sesión.", { ui: true });
 }
 
 export function isAdminWalletUnlocked() {
-  return Boolean(sessionStorage.getItem(SESSION_SEED_KEY));
+  const secret = String(sessionStorage.getItem(SESSION_SEED_KEY) || "").trim();
+  return /^[0-9a-fA-F]{64}$/.test(secret);
 }
 
-// Sincronización automática cuando settings-store.js limpia los secretos en RAM
-if (typeof window !== "undefined") {
-  window.addEventListener("nanflix:secrets-cleared", () => {
-    lockAdminNanoWalletSession();
-  });
+export function getAdminSessionWalletInfo() {
+  const secret = String(sessionStorage.getItem(SESSION_SEED_KEY) || "").trim();
+  const keyType = String(sessionStorage.getItem(SESSION_KEYTYPE_KEY) || "seed").trim();
+  const accountIndex = Number.parseInt(sessionStorage.getItem(SESSION_INDEX_KEY) || "0", 10) || 0;
+  const address = normalizeNanoAddress(
+    sessionStorage.getItem(SESSION_ADDR_KEY) ||
+    localStorage.getItem(LOCAL_ADDR_KEY) ||
+    ""
+  );
+  return {
+    unlocked: /^[0-9a-fA-F]{64}$/.test(secret),
+    keyType,
+    accountIndex,
+    address
+  };
 }
 
-/* ------------------------------------------------------------------------
-   3. CLIENTE RPC NANO (NODO DEDICADO PRIMARIO + NANO.TO + RESPALDOS)
-   ------------------------------------------------------------------------ */
+function emitWalletSessionChanged() {
+  const info = getAdminSessionWalletInfo();
+  window.dispatchEvent(
+    new CustomEvent("nanflix:wallet-session-changed", {
+      detail: info
+    })
+  );
+}
 
-function getOrderedRpcEndpoints() {
-  const settings = getRuntimeSettings();
-  const list = [];
-  if (settings.nanoRpcUrl) {
-    list.push(String(settings.nanoRpcUrl).trim());
+function deriveKeypairFromSecret(secretHex, keyType = "seed", accountIndex = 0) {
+  const nano = getNanocurrencyLib();
+  const cleanHex = String(secretHex || "").trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(cleanHex)) {
+    throw new Error("La semilla o clave privada Nano debe tener exactamente 64 caracteres hexadecimales.");
   }
-  for (const url of FALLBACK_RPC_ENDPOINTS) {
-    if (!list.includes(url)) list.push(url);
+
+  let privateKey = cleanHex;
+  if (keyType === "seed" && typeof nano.deriveSecretKey === "function") {
+    privateKey = nano.deriveSecretKey(cleanHex, accountIndex);
   }
-  return list;
+  const publicKey = nano.derivePublicKey(privateKey);
+  const address = normalizeNanoAddress(nano.deriveAddress(publicKey, { useNanoPrefix: true }));
+  return { privateKey, publicKey, address };
 }
 
-export async function callAdminNanoRpc(payload) {
-  const endpoints = getOrderedRpcEndpoints();
-  const settings = getRuntimeSettings();
-  const action = payload?.action || "unknown";
-  let lastErr = null;
+/**
+ * Desbloquea la semilla o clave privada Nano en sessionStorage y sincroniza la UI.
+ * Soporta llamada posicional `(secretVal, accountIndex, { keyType })` u objeto `{ seed, secretKey, keyType, accountIndex }`.
+ */
+export function unlockAdminNanoWalletInSession(arg1, arg2 = 0, arg3 = {}) {
+  let rawSecret = "";
+  let resolvedType = "seed";
+  let idx = 0;
 
-  for (const endpoint of endpoints) {
-    const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?/i.test(endpoint);
-    const isNanoTo = /^https?:\/\/[^/]*nano\.to(?:\/|$)/i.test(endpoint);
-    const apiKey = isNanoTo ? String(settings.nanoToApiKey || "").trim() : "";
+  if (typeof arg1 === "string") {
+    rawSecret = arg1.trim();
+    idx = Number.isInteger(arg2) && arg2 >= 0 ? arg2 : 0;
+    resolvedType = String(arg3?.keyType || "seed").trim();
+  } else if (arg1 && typeof arg1 === "object") {
+    rawSecret = String(arg1.seed || arg1.secretKey || "").trim();
+    resolvedType = arg1.secretKey && !arg1.seed ? "privateKey" : String(arg1.keyType || "seed").trim();
+    idx = Number.isInteger(arg1.accountIndex) && arg1.accountIndex >= 0 ? arg1.accountIndex : 0;
+  }
 
-    const headers = { "Content-Type": "application/json" };
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`;
+  const derived = deriveKeypairFromSecret(rawSecret, resolvedType, idx);
+
+  sessionStorage.setItem(SESSION_SEED_KEY, rawSecret.toLowerCase());
+  sessionStorage.setItem(SESSION_KEYTYPE_KEY, resolvedType);
+  sessionStorage.setItem(SESSION_INDEX_KEY, String(idx));
+  sessionStorage.setItem(SESSION_ADDR_KEY, derived.address);
+  localStorage.setItem(LOCAL_ADDR_KEY, derived.address);
+
+  logWallet(
+    "info",
+    `Billetera Nano desbloqueada en sesión: ${derived.address.slice(0, 14)}...${derived.address.slice(-6)}`,
+    {
+      address: derived.address,
+      keyType: resolvedType,
+      accountIndex: idx
     }
+  );
 
-    const requestBody = apiKey ? { ...payload, key: apiKey } : payload;
+  emitWalletSessionChanged();
+  return {
+    ok: true,
+    address: derived.address,
+    publicKey: derived.publicKey,
+    accountIndex: idx
+  };
+}
+
+/**
+ * Bloquea la billetera Nano eliminando los secretos de sessionStorage.
+ */
+export function lockAdminNanoWalletSession({ clearStoredAddress = false } = {}) {
+  sessionStorage.removeItem(SESSION_SEED_KEY);
+  sessionStorage.removeItem(SESSION_KEYTYPE_KEY);
+  sessionStorage.removeItem(SESSION_INDEX_KEY);
+  sessionStorage.removeItem(SESSION_ADDR_KEY);
+  if (clearStoredAddress) {
+    localStorage.removeItem(LOCAL_ADDR_KEY);
+  }
+  logWallet("info", "Sesión de billetera Nano bloqueada y secretos eliminados de RAM.");
+  emitWalletSessionChanged();
+}
+
+window.addEventListener("nanflix:secrets-cleared", () => {
+  lockAdminNanoWalletSession({ clearStoredAddress: false });
+});
+
+function resolveRpcEndpoints() {
+  const settings = getRuntimeSettings();
+  const primaryUrl = String(
+    settings.nanoRpcUrl || ADMIN_CONFIG.nano?.rpcUrl || "https://rpc.nano.to"
+  ).trim();
+  const apiKey = String(
+    settings.nanoRpcApiKey ||
+    settings.nanoToApiKey ||
+    ADMIN_CONFIG.nano?.apiKey ||
+    ""
+  ).trim();
+  const fallbacks = Array.isArray(settings.nanoFallbackRpcUrls) && settings.nanoFallbackRpcUrls.length > 0
+    ? settings.nanoFallbackRpcUrls
+    : (ADMIN_CONFIG.nano?.fallbackRpcUrls || [
+        "https://rainstorm.city/api",
+        "https://nodes.nanolify.com/0",
+        "https://nano.app/api/rpc"
+      ]);
+
+  return { primaryUrl, apiKey, fallbacks };
+}
+
+/**
+ * Ejecuta llamadas RPC hacia el nodo Nano enviando la API Key por cabecera Authorization
+ * y con failover automático.
+ */
+export async function callAdminNanoRpc(rpcPayload, { timeoutMs = 10000 } = {}) {
+  const { primaryUrl, apiKey, fallbacks } = resolveRpcEndpoints();
+  const urls = [primaryUrl, ...fallbacks.filter((u) => u && u !== primaryUrl)];
+  let lastError = null;
+
+  for (let i = 0; i < urls.length; i += 1) {
+    const endpoint = urls[i];
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), isLocal ? 2500 : 8500);
-    const t0 = performance.now();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      logWallet("debug", `RPC [${action}] → ${endpoint}${apiKey ? " (con API Key)" : ""}`);
+      const headers = { "Content-Type": "application/json" };
+      if (i === 0 && apiKey) {
+        headers.Authorization = `Bearer ${apiKey}`;
+      }
+
       const res = await fetch(endpoint, {
         method: "POST",
         headers,
-        body: JSON.stringify(requestBody),
+        body: JSON.stringify(rpcPayload),
         signal: controller.signal
       });
-      clearTimeout(timer);
 
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status} en ${endpoint}`);
+        throw new Error(data?.error || `HTTP ${res.status} en ${endpoint}`);
       }
-
-      const data = await res.json();
-      if (data.error && data.error !== "Account not found") {
-        const rpcErr = new Error(data.error);
-        if (LOGICAL_RPC_ERROR_REGEX.test(data.error)) {
-          rpcErr.isLogicalRpcError = true;
+      if (data?.error) {
+        if (String(data.error).toLowerCase().includes("account not found")) {
+          return data;
         }
-        throw rpcErr;
+        throw new Error(data.error);
       }
-
-      const ms = (performance.now() - t0).toFixed(0);
-      logWallet("debug", `RPC [${action}] OK (${ms} ms) desde ${endpoint}`);
       return data;
     } catch (err) {
-      clearTimeout(timer);
-      lastErr = err;
-      logWallet("warn", `RPC [${action}] falló en ${endpoint}: ${err.message}`);
-      if (err?.isLogicalRpcError) {
-        break;
-      }
-    }
-  }
-
-  logWallet("error", `RPC [${action}] agotó nodos disponibles (${endpoints.length}).`, { meta: lastErr });
-  throw lastErr || new Error("Ningún nodo RPC de Nano respondió.");
-}
-
-/* ------------------------------------------------------------------------
-   4. FIRMA LOCAL, POW CON RESPALDO CPU Y TRANSMISIÓN DE BLOQUE SEND
-   ------------------------------------------------------------------------ */
-
-async function resolveWorkForSendBlock(nanoLib, frontierHash) {
-  try {
-    const workRes = await callAdminNanoRpc({
-      action: "work_generate",
-      hash: frontierHash
-    });
-    if (workRes?.work) {
-      return workRes.work;
-    }
-  } catch (err) {
-    logWallet("warn", `RPC work_generate no disponible (${err.message}); intentando PoW local en navegador...`);
-  }
-
-  if (typeof nanoLib?.computeWork === "function") {
-    const localWork = await nanoLib.computeWork(frontierHash);
-    if (localWork) return localWork;
-  }
-  if (typeof nanoLib?.tools?.work === "function") {
-    const localWork = await nanoLib.tools.work(frontierHash);
-    if (localWork) return localWork;
-  }
-
-  throw new Error("Ni los nodos RPC ni el motor local pudieron generar el PoW para el bloque send.");
-}
-
-function signSendBlockWithLib(nanoLib, blockParams, privateKey) {
-  // 1. nanocurrency-web
-  if (nanoLib.block && typeof nanoLib.block.send === "function") {
-    return nanoLib.block.send(blockParams, privateKey);
-  }
-
-  // 2. nanocurrency standalone
-  if (typeof nanoLib.createBlock === "function") {
-    const newBalanceRaw = (BigInt(blockParams.walletBalanceRaw) - BigInt(blockParams.amountRaw)).toString();
-    const created = nanoLib.createBlock(privateKey, {
-      work: blockParams.work,
-      previous: blockParams.frontier,
-      representative: blockParams.representativeAddress,
-      balance: newBalanceRaw,
-      link: blockParams.toAddress
-    });
-    return created.block;
-  }
-
-  throw new Error("La librería Nano cargada no soporta firma de bloques send.");
-}
-
-/**
- * Ejecuta y confirma en cadena un bloque `send` desde la billetera operativa del Admin
- * hacia el nodo PTQVI (o cualquier destinatario Nano válido).
- * Cola secuencial para evitar forks si se guardan varias bobinas seguidas.
- */
-export function sendNanoPayment({
-  seed = "",
-  fromAddress = "",
-  toAddress = "",
-  amountXno = 0,
-  accountIndex = null,
-  keyType = ""
-} = {}) {
-  const task = async () => {
-    const txStart = performance.now();
-    const nanoLib = getNanoCryptoLib();
-    if (!nanoLib) {
-      logWallet("error", "Abortando envío XNO: nanocurrency.min.js no disponible.");
-      throw new Error("Librería nanocurrency.min.js no disponible.");
-    }
-
-    const activeSecret = String(seed || sessionStorage.getItem(SESSION_SEED_KEY) || "").trim();
-    const activeKeyType = String(keyType || sessionStorage.getItem(SESSION_KEYTYPE_KEY) || "seed");
-    const activeIndex = normalizeAccountIndex(
-      accountIndex !== null && accountIndex !== undefined
-        ? accountIndex
-        : sessionStorage.getItem(SESSION_INDEX_KEY) || 0
-    );
-
-    if (!activeSecret) {
-      logWallet("warn", "Abortando envío XNO: no hay credencial Nano desbloqueada en sessionStorage.");
-      throw new Error("No hay semilla/clave Nano cargada en sesión (nanflix_admin_nano_seed).");
-    }
-
-    const recipient = normalizeNanoAddress(toAddress);
-    if (!isStrictAdminNanoAddress(recipient)) {
-      logWallet("warn", `Abortando envío XNO: dirección destino inválida (${recipient}).`);
-      throw new Error(`Dirección Nano destino inválida o checksum incorrecto: ${recipient}`);
-    }
-
-    const rawAmount = xnoToRawBigInt(amountXno);
-    if (rawAmount <= 0n) {
-      logWallet("warn", `Abortando envío XNO: monto inválido (${amountXno}).`);
-      throw new Error("El monto a transferir debe ser mayor a 0 XNO.");
-    }
-
-    let account = null;
-    try {
-      account = deriveAdminNanoAccount(activeSecret, activeIndex, { keyType: activeKeyType });
-      const sender = normalizeNanoAddress(fromAddress || account.address);
-
-      if (sender !== account.address) {
-        throw new Error(
-          `La dirección remitente (${shortAddr(sender)}) no coincide con la credencial cargada (${shortAddr(account.address)}).`
-        );
-      }
-
-      logWallet("info", `Preparando bloque SEND: ${amountXno} XNO (${rawAmount.toString()} raw) → ${shortAddr(recipient)}`, {
-        meta: { from: sender, to: recipient, amountXno, rawAmount: rawAmount.toString(), accountIndex: activeIndex }
-      });
-
-      const info = await callAdminNanoRpc({
-        action: "account_info",
-        account: sender,
-        representative: "true"
-      });
-
-      if (info.error === "Account not found" || !info.frontier) {
-        throw new Error(`La cuenta operativa del Admin (${shortAddr(sender)}) aún no está abierta en la red Nano.`);
-      }
-
-      const balanceRaw = BigInt(String(info.balance || "0"));
-      if (balanceRaw < rawAmount) {
-        throw new Error(
-          `Saldo insuficiente en cabina: ${rawToXnoNumber(balanceRaw.toString(), 6)} XNO disponibles, ${Number(amountXno)} XNO requeridos.`
-        );
-      }
-
-      logWallet("debug", `Solicitando PoW sobre frontier ${info.frontier.slice(0, 12)}...`);
-      const work = await resolveWorkForSendBlock(nanoLib, info.frontier);
-
-      logWallet("debug", "Firmando bloque state/send localmente con llave Ed25519...");
-      const signedBlock = signSendBlockWithLib(
-        nanoLib,
-        {
-          walletBalanceRaw: balanceRaw.toString(),
-          fromAddress: sender,
-          toAddress: recipient,
-          representativeAddress: info.representative || sender,
-          frontier: info.frontier,
-          amountRaw: rawAmount.toString(),
-          work
-        },
-        account.privateKey
-      );
-
-      const processRes = await callAdminNanoRpc({
-        action: "process",
-        json_block: "true",
-        subtype: "send",
-        block: signedBlock
-      });
-
-      if (!processRes?.hash) {
-        throw new Error(processRes?.error || "El nodo RPC rechazó el bloque send.");
-      }
-
-      const txHash = String(processRes.hash).toUpperCase();
-      const elapsedMs = (performance.now() - txStart).toFixed(0);
-
-      logWallet(
-        "info",
-        `Bloque SEND confirmado on-chain en ${elapsedMs} ms | Hash: ${txHash.slice(0, 14)}... (${amountXno} XNO → ${shortAddr(recipient)})`,
-        {
-          ui: true,
-          meta: {
-            txHash,
-            from: sender,
-            to: recipient,
-            amountXno,
-            remainingBalanceXno: rawToXnoNumber((balanceRaw - rawAmount).toString(), 6)
-          }
-        }
-      );
-
-      return txHash;
-    } catch (err) {
-      logWallet("error", `Error ejecutando pago Nano SEND: ${err.message}`, {
-        ui: true,
-        meta: err
-      });
-      throw err;
+      lastError = err;
     } finally {
-      if (account) {
-        account.privateKey = null;
-        account.seed = null;
-      }
+      clearTimeout(timer);
     }
-  };
+  }
 
-  const chained = sendLockPromise.then(task, task);
-  sendLockPromise = chained.catch(() => {});
-  return chained;
+  throw lastError || new Error("No se pudo conectar con ningún nodo RPC Nano.");
 }
 
 /**
- * Consulta el balance confirmado y pendiente (receivable) de la billetera operativa del Admin.
+ * Consulta saldo confirmado y bloques pendientes (receivable con threshold: "1").
  */
 export async function getAdminWalletBalance(addressOverride = "") {
   const addr = normalizeNanoAddress(
-    addressOverride || localStorage.getItem(LOCAL_ADDR_KEY) || getRuntimeSettings().theaterWallet || ""
+    addressOverride ||
+    sessionStorage.getItem(SESSION_ADDR_KEY) ||
+    localStorage.getItem(LOCAL_ADDR_KEY) ||
+    getRuntimeSettings().theaterWallet ||
+    ""
   );
-
-  if (!isStrictAdminNanoAddress(addr)) {
-    logWallet("warn", `Consulta de balance omitida: dirección inválida o vacía (${addr || "vacía"}).`);
-    return { ok: false, error: "Dirección Nano inválida o no configurada." };
+  if (!addr || !isValidNanoAddress(addr)) {
+    return {
+      ok: false,
+      error: "Dirección Nano inválida o no configurada."
+    };
   }
 
-  logWallet("debug", `Consultando balance on-chain de ${shortAddr(addr)}...`);
-  const [info, receivable] = await Promise.all([
-    callAdminNanoRpc({ action: "account_info", account: addr, representative: "true" }),
-    callAdminNanoRpc({ action: "receivable", account: addr, count: "10" }).catch(() => ({ blocks: {} }))
+  const [acctRes, recvRes] = await Promise.all([
+    callAdminNanoRpc({ action: "account_info", account: addr, pending: "true" }),
+    callAdminNanoRpc({ action: "receivable", account: addr, count: "20", threshold: "1" })
   ]);
 
   let pendingRaw = 0n;
-  if (receivable?.blocks && typeof receivable.blocks === "object" && !Array.isArray(receivable.blocks)) {
-    for (const val of Object.values(receivable.blocks)) {
-      const amt = typeof val === "object" ? val.amount : val;
-      if (/^\d+$/.test(String(amt || ""))) pendingRaw += BigInt(String(amt));
+  const pendingHashes = [];
+  if (recvRes?.blocks && typeof recvRes.blocks === "object") {
+    for (const [hash, info] of Object.entries(recvRes.blocks)) {
+      const amtStr = typeof info === "object" ? info.amount : info;
+      if (/^\d+$/.test(String(amtStr || ""))) {
+        pendingRaw += BigInt(String(amtStr));
+        pendingHashes.push({ hash, amountRaw: String(amtStr) });
+      }
     }
   }
-  const pendingXno = rawToXnoNumber(pendingRaw.toString(), 6);
 
-  if (info.error === "Account not found") {
-    logWallet("info", `Cuenta ${shortAddr(addr)} sin bloques publicados aún (balance: 0 XNO, pendiente: ${pendingXno} XNO).`);
-    return { ok: true, address: addr, balanceXno: 0, pendingXno, frontier: null };
+  if (acctRes?.error && String(acctRes.error).toLowerCase().includes("account not found")) {
+    return {
+      ok: true,
+      address: addr,
+      opened: false,
+      frontier: null,
+      balanceRaw: "0",
+      balanceXno: 0,
+      pendingRaw: pendingRaw.toString(),
+      pendingXno: Number(rawBigIntToXnoString(pendingRaw, 11)),
+      pendingHashes
+    };
   }
 
-  const balanceXno = rawToXnoNumber(info.balance || "0", 6);
-  logWallet("info", `Balance confirmado de ${shortAddr(addr)}: ${balanceXno} XNO (pendiente: ${pendingXno} XNO)`, {
-    meta: { address: addr, balanceXno, pendingXno, frontier: info.frontier }
-  });
+  const balRaw = BigInt(String(acctRes?.balance || "0"));
+  if (pendingRaw === 0n && acctRes?.pending) {
+    pendingRaw = BigInt(String(acctRes.pending));
+  }
+
+  const balanceXno = Number(rawBigIntToXnoString(balRaw, 11));
+  const pendingXno = Number(rawBigIntToXnoString(pendingRaw, 11));
+
+  logWallet(
+    "info",
+    `Balance confirmado de ${addr.slice(0, 12)}...${addr.slice(-6)}: ${balanceXno} XNO (pendiente: ${pendingXno} XNO)`,
+    { address: addr, balanceRaw: balRaw.toString(), pendingRaw: pendingRaw.toString() }
+  );
 
   return {
     ok: true,
     address: addr,
+    opened: true,
+    frontier: acctRes.frontier,
+    representative: acctRes.representative,
+    balanceRaw: balRaw.toString(),
     balanceXno,
+    pendingRaw: pendingRaw.toString(),
     pendingXno,
-    frontier: info.frontier || null
+    pendingHashes
   };
 }
 
-// Exposición global compatible con ptqvi-notifier.js y consola de cabina
-window.NanflixAdminWallet = Object.freeze({
-  sendNanoPayment,
-  unlockAdminNanoWalletInSession,
-  lockAdminNanoWalletSession,
-  isAdminWalletUnlocked,
-  deriveAdminNanoAccount,
-  getAdminWalletBalance
-});
+/**
+ * Embolsa bloques pendientes (open / receive) para la billetera desbloqueada en sesión.
+ */
+export function receivePendingNanoBlocks({ maxBlocks = 10, accountIndex } = {}) {
+  return enqueueWalletTx(async () => {
+    const nano = getNanocurrencyLib();
+    const secret = String(sessionStorage.getItem(SESSION_SEED_KEY) || "").trim();
+    if (!/^[0-9a-fA-F]{64}$/.test(secret)) {
+      throw new Error("La billetera Nano está bloqueada en sesión.");
+    }
 
-window.sendNanoBlock = (seed, fromAddress, toAddress, amountXno) =>
-  sendNanoPayment({ seed, fromAddress, toAddress, amountXno });
+    const keyType = String(sessionStorage.getItem(SESSION_KEYTYPE_KEY) || "seed").trim();
+    const resolvedIndex = Number.isInteger(accountIndex)
+      ? accountIndex
+      : (Number.parseInt(sessionStorage.getItem(SESSION_INDEX_KEY) || "0", 10) || 0);
+
+    const { privateKey, publicKey, address } = deriveKeypairFromSecret(secret, keyType, resolvedIndex);
+
+    const recvRes = await callAdminNanoRpc({
+      action: "receivable",
+      account: address,
+      count: String(Math.max(1, Math.min(50, maxBlocks))),
+      threshold: "1"
+    });
+
+    const entries = recvRes?.blocks && typeof recvRes.blocks === "object"
+      ? Object.entries(recvRes.blocks)
+      : [];
+
+    if (entries.length === 0) {
+      return { ok: true, pocketedCount: 0, hashes: [] };
+    }
+
+    const acctInfo = await callAdminNanoRpc({
+      action: "account_info",
+      account: address,
+      representative: "true"
+    });
+
+    const isUnopened = Boolean(
+      acctInfo?.error && String(acctInfo.error).toLowerCase().includes("account not found")
+    );
+    let currentBalanceRaw = isUnopened ? 0n : BigInt(String(acctInfo.balance || "0"));
+    let currentFrontier = isUnopened ? ZERO_FRONTIER : String(acctInfo.frontier || "").trim();
+    const representative = normalizeNanoAddress(
+      (!isUnopened && acctInfo.representative) ||
+      ADMIN_CONFIG.nano?.defaultRepresentative ||
+      address
+    );
+
+    const pocketedHashes = [];
+
+    for (let i = 0; i < entries.length; i += 1) {
+      const [sendHash, info] = entries[i];
+      const amountRawStr = typeof info === "object" ? info.amount : info;
+      if (!/^\d+$/.test(String(amountRawStr || ""))) continue;
+
+      const amountRaw = BigInt(String(amountRawStr));
+      const newBalanceRaw = currentBalanceRaw + amountRaw;
+      const isOpeningBlock = currentFrontier === ZERO_FRONTIER;
+      const workTargetHash = isOpeningBlock ? publicKey : currentFrontier;
+
+      const workRes = await callAdminNanoRpc({
+        action: "work_generate",
+        hash: workTargetHash
+      });
+      if (!workRes?.work) {
+        throw new Error(`El nodo RPC no devolvió Proof-of-Work para embolsar ${sendHash.slice(0, 12)}...`);
+      }
+
+      const signed = nano.createBlock(privateKey, {
+        work: workRes.work,
+        previous: currentFrontier,
+        representative,
+        balance: newBalanceRaw.toString(),
+        link: sendHash.toUpperCase()
+      });
+
+      const processRes = await callAdminNanoRpc({
+        action: "process",
+        json_block: "true",
+        subtype: isOpeningBlock ? "open" : "receive",
+        block: signed.block
+      });
+
+      const confirmedHash = String(processRes?.hash || signed.hash || "").trim().toUpperCase();
+      if (!confirmedHash) {
+        throw new Error(`El nodo RPC no confirmó el bloque receive para ${sendHash.slice(0, 12)}...`);
+      }
+
+      currentFrontier = confirmedHash;
+      currentBalanceRaw = newBalanceRaw;
+      pocketedHashes.push(confirmedHash);
+    }
+
+    logWallet(
+      "info",
+      `Embolsados ${pocketedHashes.length} bloque(s) XNO | Nuevo saldo: ${rawBigIntToXnoString(currentBalanceRaw, 11)} XNO`
+    );
+
+    return {
+      ok: true,
+      pocketedCount: pocketedHashes.length,
+      hashes: pocketedHashes,
+      balanceRaw: currentBalanceRaw.toString(),
+      balanceXno: Number(rawBigIntToXnoString(currentBalanceRaw, 11))
+    };
+  });
+}
+
+/**
+ * Firma y publica un bloque SEND on-chain en Nano (XNO) desde la billetera activa en sesión.
+ */
+export function sendNanoPayment({ toAddress, amountXno, amountRaw, accountIndex } = {}) {
+  return enqueueWalletTx(async () => {
+    const startMs = performance.now();
+    const nano = getNanocurrencyLib();
+
+    const secret = String(sessionStorage.getItem(SESSION_SEED_KEY) || "").trim();
+    if (!/^[0-9a-fA-F]{64}$/.test(secret)) {
+      throw new Error("La billetera Nano está bloqueada en sesión. Desbloquéala antes de enviar pagos.");
+    }
+
+    const keyType = String(sessionStorage.getItem(SESSION_KEYTYPE_KEY) || "seed").trim();
+    const resolvedIndex = Number.isInteger(accountIndex)
+      ? accountIndex
+      : (Number.parseInt(sessionStorage.getItem(SESSION_INDEX_KEY) || "0", 10) || 0);
+
+    const { privateKey, address: fromAddress } = deriveKeypairFromSecret(secret, keyType, resolvedIndex);
+    const recipient = normalizeNanoAddress(toAddress);
+
+    if (!isValidNanoAddress(recipient)) {
+      throw new Error(`Dirección Nano receptora inválida: ${toAddress}`);
+    }
+    if (fromAddress === recipient) {
+      throw new Error("La cuenta origen y destino del pago Nano no pueden ser idénticas.");
+    }
+
+    const sendRaw = amountRaw !== undefined && amountRaw !== null
+      ? BigInt(String(amountRaw).trim())
+      : xnoToRawBigInt(amountXno);
+
+    if (sendRaw <= 0n) {
+      throw new Error(`Monto de envío XNO inválido: ${amountXno ?? amountRaw}`);
+    }
+
+    const displayAmountXno = amountXno !== undefined && amountXno !== null
+      ? amountXno
+      : rawBigIntToXnoString(sendRaw, 11);
+
+    logWallet(
+      "info",
+      `Preparando bloque SEND: ${displayAmountXno} XNO (${sendRaw.toString()} raw) → ${recipient.slice(0, 13)}...${recipient.slice(-6)}`,
+      { from: fromAddress, to: recipient, amountXno: displayAmountXno, rawAmount: sendRaw.toString(), accountIndex: resolvedIndex }
+    );
+
+    const acctInfo = await callAdminNanoRpc({ action: "account_info", account: fromAddress, representative: "true" });
+
+    if (acctInfo?.error && String(acctInfo.error).toLowerCase().includes("account not found")) {
+      const recvCheck = await callAdminNanoRpc({
+        action: "receivable",
+        account: fromAddress,
+        count: "5",
+        threshold: "1"
+      });
+      const pendingCount = recvCheck?.blocks ? Object.keys(recvCheck.blocks).length : 0;
+      if (pendingCount > 0) {
+        throw new Error(
+          `La cuenta ${fromAddress} aún no tiene bloque OPEN en cadena, pero posee ${pendingCount} bloque(s) receivable sin embolsar. Embolsa los fondos antes de enviar.`
+        );
+      }
+      throw new Error(`La cuenta ${fromAddress} no existe en la red Nano (balance 0 XNO).`);
+    }
+
+    const currentBalanceRaw = BigInt(String(acctInfo.balance || "0"));
+    if (currentBalanceRaw < sendRaw) {
+      throw new Error(
+        `Saldo insuficiente en ${fromAddress}: disponible ${rawBigIntToXnoString(currentBalanceRaw, 11)} XNO, requerido ${displayAmountXno} XNO.`
+      );
+    }
+
+    const newBalanceRaw = currentBalanceRaw - sendRaw;
+    const frontier = String(acctInfo.frontier || "").trim();
+    const representative = normalizeNanoAddress(
+      acctInfo.representative || ADMIN_CONFIG.nano?.defaultRepresentative || fromAddress
+    );
+
+    const workRes = await callAdminNanoRpc({
+      action: "work_generate",
+      hash: frontier
+    });
+    if (!workRes?.work) {
+      throw new Error("El nodo RPC no devolvió Proof-of-Work válido para el bloque SEND.");
+    }
+
+    const signed = nano.createBlock(privateKey, {
+      work: workRes.work,
+      previous: frontier,
+      representative,
+      balance: newBalanceRaw.toString(),
+      link: recipient
+    });
+
+    const processRes = await callAdminNanoRpc({
+      action: "process",
+      json_block: "true",
+      subtype: "send",
+      block: signed.block
+    });
+
+    const txHash = String(processRes?.hash || signed.hash || "").trim().toUpperCase();
+    if (!txHash) {
+      throw new Error("El nodo RPC no confirmó el hash del bloque SEND publicado.");
+    }
+
+    const elapsedMs = Math.round(performance.now() - startMs);
+    const remainingBalanceXno = Number(rawBigIntToXnoString(newBalanceRaw, 11));
+
+    logWallet(
+      "info",
+      `Bloque SEND confirmado on-chain en ${elapsedMs} ms | Hash: ${txHash.slice(0, 14)}... (${displayAmountXno} XNO → ${recipient.slice(0, 13)}...${recipient.slice(-6)})`,
+      {
+        txHash,
+        from: fromAddress,
+        to: recipient,
+        amountXno: displayAmountXno,
+        rawAmount: sendRaw.toString(),
+        remainingBalanceXno
+      }
+    );
+
+    return {
+      ok: true,
+      txHash,
+      from: fromAddress,
+      to: recipient,
+      amountXno: displayAmountXno,
+      rawAmount: sendRaw.toString(),
+      remainingBalanceXno
+    };
+  });
+}

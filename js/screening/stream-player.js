@@ -23,6 +23,7 @@ export function createStreamPlayerManager({
 }) {
   let activeStreamController = null;
   let activeUnmuteCleanup = null;
+  let activeTorrentCleanup = null;
   let bufferingDebounceTimer = null;
   let isVideoRendering = false;
   let completionNotified = false;
@@ -32,6 +33,15 @@ export function createStreamPlayerManager({
     if (bufferingDebounceTimer) {
       clearTimeout(bufferingDebounceTimer);
       bufferingDebounceTimer = null;
+    }
+  }
+
+  function clearTorrentListeners() {
+    if (typeof activeTorrentCleanup === "function") {
+      try {
+        activeTorrentCleanup();
+      } catch (_) {}
+      activeTorrentCleanup = null;
     }
   }
 
@@ -157,6 +167,13 @@ export function createStreamPlayerManager({
       };
       videoEl.onwaiting = () => markVideoAsBuffering({ immediate: false });
       videoEl.onstalled = () => markVideoAsBuffering({ immediate: false });
+      videoEl.onerror = () => {
+        if (currentGen !== attachGeneration) return;
+        const mediaErr = videoEl.error;
+        const msg = mediaErr?.message || "Error de reproducción multimedia en el navegador.";
+        onStreamError(msg);
+        markVideoAsBuffering({ immediate: true });
+      };
 
       bindAutoUnmuteOnUserGesture(videoEl);
     }
@@ -165,30 +182,36 @@ export function createStreamPlayerManager({
       const controller = await streamFilmToVideoElement({
         magnetURI: film.magnetURI,
         videoElement: videoEl,
-        onReady: torrent => {
+        onReady: (torrent) => {
           if (currentGen !== attachGeneration) return;
           ensureVideoPlayback(videoEl);
           if (torrent?.progress === 1) {
             notifyCompleteOnce("CACHED_COMPLETE", torrent);
-          } else if (torrent && typeof torrent.once === "function") {
-            torrent.once("done", () => {
+          } else if (torrent && typeof torrent.on === "function") {
+            clearTorrentListeners();
+            const onDone = () => {
+              clearTorrentListeners();
               if (currentGen === attachGeneration) {
                 notifyCompleteOnce("DOWNLOAD_COMPLETE", torrent);
               }
-            });
+            };
+            torrent.on("done", onDone);
+            activeTorrentCleanup = () => {
+              torrent.removeListener?.("done", onDone);
+            };
           }
         },
-        onStats: stats => {
+        onStats: (stats) => {
           if (currentGen !== attachGeneration) return;
           onSwarmStats(stats);
           if (Number(stats?.progress) >= 100) {
             notifyCompleteOnce("PROGRESS_100", controller?.torrent || null);
           }
         },
-        onPeerWallet: info => {
+        onPeerWallet: (info) => {
           if (currentGen === attachGeneration) onPeerWallet(info);
         },
-        onError: err => {
+        onError: (err) => {
           if (currentGen !== attachGeneration) return;
           const msg = err?.message || "Error de decodificación en reproductor.";
           onStreamError(msg);
@@ -213,6 +236,7 @@ export function createStreamPlayerManager({
   function detach({ preserveBoothSeeding = false } = {}) {
     attachGeneration += 1;
     clearBufferingTimer();
+    clearTorrentListeners();
     completionNotified = false;
 
     if (typeof activeUnmuteCleanup === "function") {
@@ -220,22 +244,6 @@ export function createStreamPlayerManager({
       activeUnmuteCleanup = null;
     }
     isVideoRendering = false;
-
-    const videoEl = $("projectorVideo");
-    if (videoEl) {
-      videoEl.onloadeddata = null;
-      videoEl.oncanplay = null;
-      videoEl.onplaying = null;
-      videoEl.ontimeupdate = null;
-      videoEl.onwaiting = null;
-      videoEl.onstalled = null;
-      try {
-        videoEl.pause();
-      } catch (_) {}
-    }
-
-    const canvas = $("projectorCanvas");
-    if (canvas) canvas.hidden = false;
 
     if (activeStreamController) {
       try {
@@ -247,6 +255,26 @@ export function createStreamPlayerManager({
       }
       activeStreamController = null;
     }
+
+    const videoEl = $("projectorVideo");
+    if (videoEl) {
+      videoEl.onloadeddata = null;
+      videoEl.oncanplay = null;
+      videoEl.onplaying = null;
+      videoEl.ontimeupdate = null;
+      videoEl.onwaiting = null;
+      videoEl.onstalled = null;
+      videoEl.onerror = null;
+      try {
+        videoEl.pause();
+        videoEl.removeAttribute("src");
+        videoEl.srcObject = null;
+        videoEl.load();
+      } catch (_) {}
+    }
+
+    const canvas = $("projectorCanvas");
+    if (canvas) canvas.hidden = false;
   }
 
   function getPeerWallets() {

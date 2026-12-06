@@ -12,6 +12,7 @@ import {
   formatChkWithXno,
   xnoToChk,
   rawToXno,
+  normalizeNanoAddress,
   isValidNanoAddress,
   copyToClipboard,
   renderChkIconSvg
@@ -53,6 +54,10 @@ function roundXno(value, decimals = 10) {
   return Number.isFinite(num) ? Number(num.toFixed(decimals)) : 0;
 }
 
+function normalizeEndpointUrl(url) {
+  return String(url || "").trim().replace(/\/+$/, "");
+}
+
 function isLocalEndpoint(url) {
   return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?/i.test(String(url || ""));
 }
@@ -65,7 +70,7 @@ export function getCustomRpcConfig() {
   try {
     const parsed = JSON.parse(localStorage.getItem(RPC_STORAGE_KEY) || "{}");
     return {
-      primaryUrl: String(parsed.primaryUrl || "").trim(),
+      primaryUrl: normalizeEndpointUrl(parsed.primaryUrl),
       apiKey: String(parsed.apiKey || "").trim()
     };
   } catch {
@@ -74,7 +79,7 @@ export function getCustomRpcConfig() {
 }
 
 export function saveCustomRpcConfig({ primaryUrl = "", apiKey = "" } = {}) {
-  const cleanUrl = String(primaryUrl || "").trim();
+  const cleanUrl = normalizeEndpointUrl(primaryUrl);
   const cleanKey = String(apiKey || "").trim();
 
   if (cleanUrl && !/^https?:\/\/.+/i.test(cleanUrl)) {
@@ -103,12 +108,13 @@ function getOrderedRpcEndpoints() {
   }
   if (Array.isArray(NANO_CONFIG?.rpcEndpoints)) {
     for (const url of NANO_CONFIG.rpcEndpoints) {
-      if (/mynano\.ninja/i.test(url) && url !== custom.primaryUrl) continue;
-      list.push(url);
+      const normalized = normalizeEndpointUrl(url);
+      if (/mynano\.ninja/i.test(normalized) && normalized !== custom.primaryUrl) continue;
+      list.push(normalized);
     }
   }
   if (DEDICATED_NODE_CONFIG?.nanoRpcPrimary) {
-    list.push(DEDICATED_NODE_CONFIG.nanoRpcPrimary);
+    list.push(normalizeEndpointUrl(DEDICATED_NODE_CONFIG.nanoRpcPrimary));
   }
 
   return Array.from(new Set(list.filter(Boolean)));
@@ -118,7 +124,7 @@ export async function callNanoRpc(payload, { overrideEndpoint = "", overrideApiK
   let lastError = null;
   const custom = getCustomRpcConfig();
   const activeApiKey = String(overrideApiKey || custom.apiKey || "").trim();
-  const cleanOverride = String(overrideEndpoint || "").trim();
+  const cleanOverride = normalizeEndpointUrl(overrideEndpoint);
   const allEndpoints = cleanOverride ? [cleanOverride] : getOrderedRpcEndpoints();
   const now = Date.now();
 
@@ -199,7 +205,7 @@ export async function callNanoRpc(payload, { overrideEndpoint = "", overrideApiK
 }
 
 export async function testCustomRpcEndpoint(url, apiKey = "") {
-  const targetUrl = String(url || "").trim() || getOrderedRpcEndpoints()[0];
+  const targetUrl = normalizeEndpointUrl(url) || getOrderedRpcEndpoints()[0];
   const t0 = performance.now();
   const res = await callNanoRpc(
     { action: "version" },
@@ -236,7 +242,7 @@ async function fetchReceivableBlocks(address) {
  * Sincroniza el balance confirmado y bloques pendientes (receivable) desde la red Nano.
  */
 export async function syncOnChainNanoBalance({ silent = false } = {}) {
-  const address = state.identity?.activeNanoAddress;
+  const address = normalizeNanoAddress(state.identity?.activeNanoAddress);
   if (!address || !isValidNanoAddress(address)) {
     if (!silent) {
       console.warn("[NANFLIX XNO] Sin dirección Nano válida para consultar RPC.");
@@ -248,24 +254,33 @@ export async function syncOnChainNanoBalance({ silent = false } = {}) {
   rpcSyncInFlight = true;
 
   try {
-    const inFlightSessionSpent =
-      state.activeFilm && !state.sessionSettled ? roundXno(state.sessionSpent || 0, 10) : 0;
+    const activeEscrowXno = Number(state.activeSession?.preAuthorizedEscrowXno) || 0;
+    const activeSpentXno = Number(state.sessionSpent) || 0;
+    const inFlightReservedXno =
+      state.activeFilm && !state.sessionSettled
+        ? roundXno(Math.max(activeSpentXno, activeEscrowXno), 10)
+        : 0;
+
     const prevEffectiveBalance = roundXno(state.balance, 10);
     const prevFrontier = state.onChainFrontier || lastRecordedFrontier || "";
     let newlyPocketedHashes = [];
+    let pocketedSourceHashes = [];
+
+    const activeSeed =
+      state.identity?.unlockedSeed || state.identity?.sovereign?.nanoSeed || "";
 
     if (
-      state.identity.mode === "advanced" &&
-      state.identity.sovereign?.nanoSeed &&
+      state.identity?.mode === "advanced" &&
+      activeSeed &&
       typeof window.NanflixWallet?.receivePending === "function"
     ) {
       try {
-        const pocketRes = await window.NanflixWallet.receivePending(
-          state.identity.sovereign.nanoSeed,
-          address
-        );
+        const pocketRes = await window.NanflixWallet.receivePending(activeSeed, address);
         if (Array.isArray(pocketRes?.hashes) && pocketRes.hashes.length > 0) {
           newlyPocketedHashes = pocketRes.hashes.map((h) => String(h).toUpperCase());
+          pocketedSourceHashes = Array.isArray(pocketRes?.sourceHashes)
+            ? pocketRes.sourceHashes.map((h) => String(h).toUpperCase())
+            : [];
           await new Promise((r) => setTimeout(r, 450));
         }
       } catch (pocketErr) {
@@ -291,7 +306,7 @@ export async function syncOnChainNanoBalance({ silent = false } = {}) {
         : roundXno(rawToXno(infoRes.balance || "0", 10), 10);
 
     const effectiveBalanceXno = roundXno(
-      Math.max(0, confirmedOnChainXno - inFlightSessionSpent),
+      Math.max(0, confirmedOnChainXno - inFlightReservedXno),
       10
     );
 
@@ -320,10 +335,12 @@ export async function syncOnChainNanoBalance({ silent = false } = {}) {
     const frontierChanged = Boolean(currentFrontier && currentFrontier !== prevFrontier);
     const alreadyLoggedInBooth =
       (currentFrontier && recordedBoothTxHashes.has(currentFrontier)) ||
-      newlyPocketedHashes.some((h) => recordedBoothTxHashes.has(h));
+      newlyPocketedHashes.some((h) => recordedBoothTxHashes.has(h)) ||
+      pocketedSourceHashes.some((h) => recordedBoothTxHashes.has(h));
 
     if (delta >= MIN_OPERABLE_XNO && frontierChanged && !alreadyLoggedInBooth) {
       lastRecordedFrontier = currentFrontier;
+      recordedBoothTxHashes.add(currentFrontier);
       addLedgerEntry(
         "DEPÓSITO CONFIRMADO EN RED NANO",
         `+${formatChkWithXno(delta, { compactChk: true })}`,
@@ -405,11 +422,12 @@ export function notifyPeerPaymentReceipt({
   infoHash = "",
   peerId = "",
   recipientWallet = "",
+  address = "",
   amountXno = 0,
   txHash = ""
 } = {}) {
   const cleanHash = String(txHash || "").trim().toUpperCase();
-  const cleanWallet = String(recipientWallet || "").trim().toLowerCase().replace(/^xrb_/, "nano_");
+  const cleanWallet = normalizeNanoAddress(recipientWallet || address);
   const cleanInfoHash = String(infoHash || "").trim().toLowerCase();
   const cleanPeerId = String(peerId || "").trim().toLowerCase();
 
@@ -431,7 +449,7 @@ export function notifyPeerPaymentReceipt({
     if (!(peersMap instanceof Map)) continue;
     for (const [key, entry] of peersMap.entries()) {
       if (!entry) continue;
-      const entryWallet = String(entry.wallet || "").trim().toLowerCase();
+      const entryWallet = normalizeNanoAddress(entry.wallet);
       const matchesPeer =
         (cleanPeerId && key === cleanPeerId) || (entryWallet && entryWallet === cleanWallet);
 
@@ -518,6 +536,10 @@ export function addLedgerEntry(label, amount, type = "in", txHash = "") {
   const cleanHash = String(txHash || "").trim().toUpperCase();
   if (cleanHash && state.ledger.some((item) => item.txHash === cleanHash && item.type === type)) {
     return;
+  }
+
+  if (cleanHash && HEX_64_REGEX.test(cleanHash) && type === "in") {
+    recordedBoothTxHashes.add(cleanHash);
   }
 
   const entry = {
@@ -862,22 +884,37 @@ export function bindTaquillaEvents() {
 
   document.addEventListener("nanflix:payment-settled", (e) => {
     const detail = e?.detail || {};
-    if (detail.role === "SEEDER" || detail.recipientWallet) {
+    if (detail.role === "SEEDER" || detail.recipientWallet || detail.address) {
       notifyPeerPaymentReceipt(detail);
     }
   });
 
   document.addEventListener("nanflix:payment-receipt", (e) => {
     const detail = e?.detail || {};
-    if (detail.txHash && Number(detail.amountXno) > 0) {
-      addLedgerEntry(
-        `RECIBO NANO P2P (${detail.infoHash ? detail.infoHash.slice(0, 8) : "SWARM"})`,
-        `+${formatChkWithXno(Number(detail.amountXno), { compactChk: true })}`,
-        "in",
-        detail.txHash
-      );
-      syncOnChainNanoBalance({ silent: true });
+    const cleanHash = String(detail.txHash || "").trim().toUpperCase();
+    const amount = Number(detail.amountXno);
+    if (!HEX_64_REGEX.test(cleanHash) || !Number.isFinite(amount) || amount <= 0) {
+      return;
     }
+
+    const myAddr = normalizeNanoAddress(state.identity?.activeNanoAddress);
+    const receiptRecipient = normalizeNanoAddress(detail.recipientWallet);
+    if (myAddr && receiptRecipient && receiptRecipient !== myAddr) {
+      return;
+    }
+
+    if (recordedBoothTxHashes.has(cleanHash)) {
+      return;
+    }
+    recordedBoothTxHashes.add(cleanHash);
+
+    addLedgerEntry(
+      `RECIBO NANO P2P (${detail.infoHash ? detail.infoHash.slice(0, 8) : "SWARM"})`,
+      `+${formatChkWithXno(amount, { compactChk: true })}`,
+      "in",
+      cleanHash
+    );
+    syncOnChainNanoBalance({ silent: true });
   });
 
   document.addEventListener("click", (e) => {

@@ -3,7 +3,7 @@
    ubicacion: nanflix-pwa/webtorrent/iso-bmff-inspector.js
    ======================================================================== */
 
-export const MAX_HEADER_INSPECT_BYTES = 1048576; // 1 MB máximo para ftyp + moov
+export const MAX_HEADER_INSPECT_BYTES = 8 * 1024 * 1024; // 8 MB máximo para ftyp + moov
 const ASCII_DECODER = new TextDecoder("ascii");
 
 const CONTAINER_BOXES = new Set([
@@ -11,6 +11,7 @@ const CONTAINER_BOXES = new Set([
 ]);
 
 export function concatUint8Arrays(chunks) {
+  if (!Array.isArray(chunks) || chunks.length === 0) return new Uint8Array(0);
   if (chunks.length === 1) return chunks[0];
   const total = chunks.reduce((acc, c) => acc + c.byteLength, 0);
   const out = new Uint8Array(total);
@@ -29,41 +30,60 @@ export function toExactArrayBuffer(u8) {
   return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
 }
 
+function readBoxSize(view, offset, limit) {
+  if (offset + 8 > limit) return { size: -1, headerLen: 8 };
+  const size32 = view.getUint32(offset);
+  if (size32 === 1) {
+    if (offset + 16 > limit) return { size: -1, headerLen: 16 };
+    const size64 = view.getBigUint64(offset + 8);
+    if (size64 > BigInt(Number.MAX_SAFE_INTEGER)) {
+      return { size: -2, headerLen: 16 };
+    }
+    return { size: Number(size64), headerLen: 16 };
+  }
+  if (size32 === 0) {
+    return { size: limit - offset, headerLen: 8 };
+  }
+  return { size: size32, headerLen: 8 };
+}
+
 function parseMoovBoxes(bytes, view, start, end, result) {
   let pos = start;
 
   while (pos + 8 <= end) {
-    let size = view.getUint32(pos);
+    const { size, headerLen } = readBoxSize(view, pos, end);
+    if (size < headerLen || pos + size > end) break;
+
     const type = ASCII_DECODER.decode(bytes.subarray(pos + 4, pos + 8));
-    let hdr = 8;
-
-    if (size === 1) {
-      if (pos + 16 > end) break;
-      size = Number(view.getBigUint64(pos + 8));
-      hdr = 16;
-    } else if (size === 0) {
-      size = end - pos;
-    }
-
-    if (size < hdr || pos + size > end) break;
-    const bodyStart = pos + hdr;
+    const bodyStart = pos + headerLen;
     const boxEnd = pos + size;
 
     if (type === "mvex") {
       result.isFragmented = true;
     } else if (type === "mp4a") {
       result.hasAudio = true;
+      result.audioCodec = "mp4a.40.2";
+    } else if (type === "Opus") {
+      result.hasAudio = true;
+      result.audioCodec = "opus";
     } else if (type === "stsd" && bodyStart + 8 <= boxEnd) {
       parseMoovBoxes(bytes, view, bodyStart + 8, boxEnd, result);
     } else if (type === "avc1" || type === "avc3") {
+      result.videoTrackType = "avc";
       if (bodyStart + 78 <= boxEnd) {
         parseMoovBoxes(bytes, view, bodyStart + 78, boxEnd, result);
       }
+    } else if (type === "hvc1" || type === "hev1") {
+      result.videoTrackType = "hevc";
+      result.videoCodec = `${type}.1.6.L93.B0`;
+    } else if (type === "av01") {
+      result.videoTrackType = "av1";
+      result.videoCodec = "av01.0.05M.08";
     } else if (type === "avcC" && bodyStart + 4 <= boxEnd) {
       const profile = bytes[bodyStart + 1].toString(16).padStart(2, "0");
       const compat = bytes[bodyStart + 2].toString(16).padStart(2, "0");
       const level = bytes[bodyStart + 3].toString(16).padStart(2, "0");
-      result.avcCodec = `avc1.${profile}${compat}${level}`;
+      result.videoCodec = `avc1.${profile}${compat}${level}`;
     } else if (CONTAINER_BOXES.has(type)) {
       parseMoovBoxes(bytes, view, bodyStart, boxEnd, result);
     }
@@ -84,19 +104,11 @@ export function inspectIsoBmffHeader(bytes) {
   let seenMdatBeforeMoov = false;
 
   while (offset + 8 <= view.byteLength) {
-    let boxSize = view.getUint32(offset);
-    const boxType = ASCII_DECODER.decode(bytes.subarray(offset + 4, offset + 8));
-    let headerLen = 8;
-
-    if (boxSize === 1) {
-      if (offset + 16 > view.byteLength) return { ready: false };
-      boxSize = Number(view.getBigUint64(offset + 8));
-      headerLen = 16;
-    } else if (boxSize === 0) {
-      boxSize = view.byteLength - offset;
-    }
-
+    const { size: boxSize, headerLen } = readBoxSize(view, offset, view.byteLength);
+    if (boxSize === -1) return { ready: false };
     if (boxSize < headerLen) break;
+
+    const boxType = ASCII_DECODER.decode(bytes.subarray(offset + 4, offset + 8));
 
     if (boxType === "moov") {
       moovStart = offset + headerLen;
@@ -140,28 +152,35 @@ export function inspectIsoBmffHeader(bytes) {
 
   const parsed = {
     isFragmented: false,
-    avcCodec: "avc1.640028",
-    hasAudio: false
+    videoTrackType: "avc",
+    videoCodec: "avc1.640028",
+    hasAudio: false,
+    audioCodec: "mp4a.40.2"
   };
   parseMoovBoxes(bytes, view, moovStart, moovEnd, parsed);
 
-  const candidates = parsed.hasAudio
-    ? [
-        `video/mp4; codecs="${parsed.avcCodec}, mp4a.40.2"`,
-        'video/mp4; codecs="avc1.64001f, mp4a.40.2"',
-        'video/mp4; codecs="avc1.4d401f, mp4a.40.2"',
-        'video/mp4; codecs="avc1.42E01E, mp4a.40.2"'
-      ]
-    : [
-        `video/mp4; codecs="${parsed.avcCodec}"`,
-        'video/mp4; codecs="avc1.64001f"',
-        'video/mp4; codecs="avc1.4d401f"',
-        'video/mp4; codecs="avc1.42E01E"'
-      ];
+  const candidates =
+    parsed.videoTrackType === "avc"
+      ? parsed.hasAudio
+        ? [
+            `video/mp4; codecs="${parsed.videoCodec}, ${parsed.audioCodec}"`,
+            'video/mp4; codecs="avc1.64001f, mp4a.40.2"',
+            'video/mp4; codecs="avc1.4d401f, mp4a.40.2"',
+            'video/mp4; codecs="avc1.42E01E, mp4a.40.2"'
+          ]
+        : [
+            `video/mp4; codecs="${parsed.videoCodec}"`,
+            'video/mp4; codecs="avc1.64001f"',
+            'video/mp4; codecs="avc1.4d401f"',
+            'video/mp4; codecs="avc1.42E01E"'
+          ]
+      : parsed.hasAudio
+        ? [`video/mp4; codecs="${parsed.videoCodec}, ${parsed.audioCodec}"`]
+        : [`video/mp4; codecs="${parsed.videoCodec}"`];
 
   const supportedMime =
-    typeof window.MediaSource === "function"
-      ? candidates.find(m => MediaSource.isTypeSupported(m)) || ""
+    typeof MediaSource !== "undefined" && typeof MediaSource.isTypeSupported === "function"
+      ? candidates.find((m) => MediaSource.isTypeSupported(m)) || ""
       : "";
 
   return {

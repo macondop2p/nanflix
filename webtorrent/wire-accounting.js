@@ -10,12 +10,7 @@ import { WIRE_CHUNK_BYTES, torrentPeerRegistry } from "./wt-client.js";
 import * as nanoHandshakeModule from "./nano-handshake.js";
 
 const HEX_40_REGEX = /^[0-9a-f]{40}$/i;
-
-const DEFAULT_NANO_WIRE_EXTENSION =
-  nanoHandshakeModule.createNanoWireExtension ||
-  nanoHandshakeModule.nanoWireExtension ||
-  nanoHandshakeModule.default ||
-  null;
+const PGP_FINGERPRINT_REGEX = /^[0-9A-F]{16,40}$/i;
 
 function normalizeInfoHash(infoHash) {
   return String(infoHash || "").trim().toLowerCase();
@@ -33,6 +28,12 @@ function normalizeNanoWallet(raw) {
   }
   const normalized = str.toLowerCase().replace(/^xrb_/, "nano_");
   return isValidNanoAddress(normalized) ? normalized : "";
+}
+
+function normalizePgpFingerprint(raw) {
+  if (!raw) return "";
+  const clean = String(raw).replace(/\s+/g, "").toUpperCase();
+  return PGP_FINGERPRINT_REGEX.test(clean) ? clean : "";
 }
 
 /**
@@ -71,7 +72,7 @@ function resolveWirePeerKey(wire, fallbackKey = "") {
     return normalizePeerKey(wire.peerId, fallbackKey);
   }
   if (wire?.remoteAddress) {
-    return `${wire.remoteAddress}:${wire.remotePort || 0}`;
+    return `${String(wire.remoteAddress).trim().toLowerCase()}:${wire.remotePort || 0}`;
   }
   return fallbackKey || `webrtc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -89,17 +90,76 @@ function ensurePeerEntry(infoHash, peerKey) {
   if (!peersMap.has(key)) {
     peersMap.set(key, {
       peerId: key,
+      connected: true,
       wallet: "",
       pgpFingerprint: "",
       trustState: "TRUST_ALLY",
       isDualVerified: false,
       uploadedPieces: 0,
       downloadedPieces: 0,
+      billableDownloadedPieces: 0,
       totalPieces: 0,
       wire: null
     });
   }
   return peersMap.get(key);
+}
+
+function readLocalIdentitySnapshot() {
+  const id = state?.identity || {};
+  const winId = (typeof window !== "undefined" && window.appState?.identity) || {};
+  const storedWallet =
+    typeof localStorage !== "undefined" ? localStorage.getItem("nanflix_nano_address") : "";
+  const storedPgp =
+    typeof localStorage !== "undefined" ? localStorage.getItem("nanflix_pgp_fingerprint") : "";
+
+  const wallet = normalizeNanoWallet(
+    id.activeNanoAddress ||
+      id.nanoAddress ||
+      id.wallet ||
+      winId.activeNanoAddress ||
+      winId.nanoAddress ||
+      (typeof window !== "undefined" ? window.appState?.myWallet : "") ||
+      storedWallet
+  );
+
+  const pgpFingerprint = normalizePgpFingerprint(
+    id.activePgpFingerprint ||
+      id.sovereign?.pgpFingerprint ||
+      id.pgpFingerprint ||
+      winId.activePgpFingerprint ||
+      winId.sovereign?.pgpFingerprint ||
+      storedPgp
+  );
+
+  const trustState = String(
+    id.trustState || winId.trustState || "TRUST_ALLY"
+  )
+    .trim()
+    .toUpperCase();
+
+  return { wallet, pgpFingerprint, trustState };
+}
+
+function resolveExtensionConstructor(customExtension, getLocalIdentity, onPeerVerified) {
+  if (
+    typeof customExtension === "function" &&
+    customExtension.prototype?.name === nanoHandshakeModule.EXTENSION_NAME
+  ) {
+    return customExtension;
+  }
+
+  const factory =
+    nanoHandshakeModule.createNanoWireExtension ||
+    nanoHandshakeModule.nanoWireExtension ||
+    nanoHandshakeModule.default ||
+    null;
+
+  if (typeof factory === "function") {
+    return factory(getLocalIdentity, onPeerVerified);
+  }
+
+  return typeof customExtension === "function" ? customExtension : null;
 }
 
 export function extractCreatorWalletFromMagnet(magnetURI) {
@@ -119,16 +179,23 @@ export function extractCreatorWalletFromMagnet(magnetURI) {
 export function recordPeerChunkActivity(infoHash, peerId, direction, bytes) {
   const hash = normalizeInfoHash(infoHash);
   const key = normalizePeerKey(peerId);
-  if (!hash || !key || !bytes || bytes <= 0) return;
+  const numBytes = Number(bytes);
+  if (!hash || !key || !Number.isFinite(numBytes) || numBytes <= 0) return;
 
-  const piecesDelta = bytes / WIRE_CHUNK_BYTES;
+  const piecesDelta = numBytes / WIRE_CHUNK_BYTES;
   const entry = ensurePeerEntry(hash, key);
   if (!entry) return;
+
+  entry.connected = true;
+  const isMitaSanctioned = String(entry.trustState || "").toUpperCase() === "TRUST_MITA";
 
   if (direction === "upload") {
     entry.uploadedPieces += piecesDelta;
   } else {
     entry.downloadedPieces += piecesDelta;
+    if (!isMitaSanctioned) {
+      entry.billableDownloadedPieces = (entry.billableDownloadedPieces || 0) + piecesDelta;
+    }
   }
   entry.totalPieces = entry.uploadedPieces + entry.downloadedPieces;
 
@@ -149,8 +216,10 @@ export function recordPeerChunkActivity(infoHash, peerId, direction, bytes) {
           peerId: key,
           direction,
           piecesDelta,
+          billable: direction === "download" ? !isMitaSanctioned : true,
           wallet: entry.wallet || null,
           pgpFingerprint: entry.pgpFingerprint || null,
+          trustState: entry.trustState || "TRUST_ALLY",
           isDualVerified: Boolean(entry.isDualVerified)
         }
       })
@@ -174,26 +243,94 @@ export function registerPeerWalletInRegistry(infoHash, peerId, wallet, wireRef =
   }
 }
 
-export function bindWireAccountingAndHandshake(
-  torrent,
-  nanoWireExtension = DEFAULT_NANO_WIRE_EXTENSION
-) {
+export function bindWireAccountingAndHandshake(torrent, customNanoWireExtension = null) {
   if (!torrent || torrent._nanflixAccountingBound) return;
   torrent._nanflixAccountingBound = true;
 
-  const embeddedCreator =
-    extractCreatorWalletFromMagnet(torrent.magnetURI) ||
-    normalizeNanoWallet(state.activeFilm?.creatorWallet);
+  const magnetCreator = extractCreatorWalletFromMagnet(torrent.magnetURI);
 
   const syncCreatorEntry = () => {
     const activeHash = normalizeInfoHash(torrent.infoHash);
-    if (embeddedCreator && activeHash) {
+    const resolvedCreator =
+      magnetCreator || normalizeNanoWallet(state.activeFilm?.creatorWallet);
+
+    if (resolvedCreator && activeHash) {
       const creatorEntry = ensurePeerEntry(activeHash, "creator");
       if (creatorEntry && !creatorEntry.wallet) {
-        creatorEntry.wallet = embeddedCreator;
+        creatorEntry.wallet = resolvedCreator;
       }
     }
   };
+
+  const applyPeerVerification = ({
+    peerId,
+    wallet,
+    pgpFingerprint,
+    trustState,
+    wire
+  } = {}) => {
+    const activeHash = normalizeInfoHash(torrent.infoHash);
+    const resolvedKey = normalizePeerKey(peerId || resolveWirePeerKey(wire));
+    if (!activeHash || !resolvedKey) return;
+
+    const entry = ensurePeerEntry(activeHash, resolvedKey);
+    if (!entry) return;
+
+    const prevWallet = entry.wallet;
+    const prevPgp = entry.pgpFingerprint;
+
+    if (wire && !entry.wire) {
+      entry.wire = wire;
+    }
+
+    const validWallet = normalizeNanoWallet(
+      wallet || wire?.nanflixPeerWallet || wire?.nanflixRemoteNano
+    );
+    if (validWallet) {
+      entry.wallet = validWallet;
+    }
+
+    const validPgp = normalizePgpFingerprint(
+      pgpFingerprint ||
+        wire?.nanflixPeerPgp ||
+        wire?.nanflixPeerPgpFingerprint ||
+        wire?.ptqviRemotePgp
+    );
+    if (validPgp) {
+      entry.pgpFingerprint = validPgp;
+    }
+
+    const rawTrust = String(trustState || wire?.nanflixPeerTrust || "").trim().toUpperCase();
+    if (rawTrust) {
+      entry.trustState = rawTrust;
+    }
+
+    entry.isDualVerified = Boolean(entry.wallet && entry.pgpFingerprint);
+
+    if (
+      typeof document !== "undefined" &&
+      (entry.wallet !== prevWallet || entry.pgpFingerprint !== prevPgp)
+    ) {
+      document.dispatchEvent(
+        new CustomEvent("nanflix:peer-verified", {
+          detail: {
+            infoHash: activeHash,
+            peerId: resolvedKey,
+            wallet: entry.wallet || null,
+            pgpFingerprint: entry.pgpFingerprint || null,
+            trustState: entry.trustState,
+            isDualVerified: entry.isDualVerified
+          }
+        })
+      );
+    }
+  };
+
+  const WireExtensionClass = resolveExtensionConstructor(
+    customNanoWireExtension,
+    readLocalIdentitySnapshot,
+    applyPeerVerification
+  );
 
   syncCreatorEntry();
   torrent.on?.("infoHash", syncCreatorEntry);
@@ -211,10 +348,10 @@ export function bindWireAccountingAndHandshake(
       }
     }
 
-    if (typeof nanoWireExtension === "function" && !wire._nanflixWireExtAttached) {
+    if (typeof WireExtensionClass === "function" && !wire._nanflixWireExtAttached) {
       wire._nanflixWireExtAttached = true;
       try {
-        wire.use(nanoWireExtension);
+        wire.use(WireExtensionClass);
       } catch (extErr) {
         NanFlixP2PLog.warn("No se pudo registrar extensión BEP-10 en wire:", extErr.message);
       }
@@ -233,8 +370,12 @@ export function bindWireAccountingAndHandshake(
         if (tempEntry) {
           const targetEntry = ensurePeerEntry(activeHash, resolved);
           if (targetEntry) {
+            targetEntry.connected = tempEntry.connected;
             targetEntry.uploadedPieces += tempEntry.uploadedPieces;
             targetEntry.downloadedPieces += tempEntry.downloadedPieces;
+            targetEntry.billableDownloadedPieces =
+              (targetEntry.billableDownloadedPieces || 0) +
+              (tempEntry.billableDownloadedPieces || 0);
             targetEntry.totalPieces = targetEntry.uploadedPieces + targetEntry.downloadedPieces;
             if (!targetEntry.wallet && tempEntry.wallet) {
               targetEntry.wallet = tempEntry.wallet;
@@ -257,48 +398,10 @@ export function bindWireAccountingAndHandshake(
       }
       currentPeerKey = resolved;
 
-      if (activeHash) {
-        const entry = ensurePeerEntry(activeHash, currentPeerKey);
-        if (!entry) return;
-
-        const prevWallet = entry.wallet;
-        const prevPgp = entry.pgpFingerprint;
-
-        if (!entry.wire) {
-          entry.wire = wire;
-        }
-        const knownWallet = wire.nanflixPeerWallet || wire.nanflixRemoteNano;
-        if (knownWallet) {
-          registerPeerWalletInRegistry(activeHash, currentPeerKey, knownWallet, wire);
-        }
-        const knownPgp =
-          wire.nanflixPeerPgp || wire.nanflixPeerPgpFingerprint || wire.ptqviRemotePgp;
-        if (knownPgp && !entry.pgpFingerprint) {
-          entry.pgpFingerprint = String(knownPgp).trim().toUpperCase();
-        }
-        if (wire.nanflixPeerTrust) {
-          entry.trustState = String(wire.nanflixPeerTrust).trim();
-        }
-        entry.isDualVerified = Boolean(entry.wallet && entry.pgpFingerprint);
-
-        if (
-          typeof document !== "undefined" &&
-          (entry.wallet !== prevWallet || entry.pgpFingerprint !== prevPgp)
-        ) {
-          document.dispatchEvent(
-            new CustomEvent("nanflix:peer-verified", {
-              detail: {
-                infoHash: activeHash,
-                peerId: currentPeerKey,
-                wallet: entry.wallet || null,
-                pgpFingerprint: entry.pgpFingerprint || null,
-                trustState: entry.trustState,
-                isDualVerified: entry.isDualVerified
-              }
-            })
-          );
-        }
-      }
+      applyPeerVerification({
+        peerId: currentPeerKey,
+        wire
+      });
     };
 
     const onUpload = (bytes) => {
@@ -324,6 +427,13 @@ export function bindWireAccountingAndHandshake(
       wire.removeListener("upload", onUpload);
       wire.removeListener("download", onDownload);
       wire._nanflixWireBound = false;
+
+      const activeHash = normalizeInfoHash(torrent.infoHash);
+      const entry = activeHash ? torrentPeerRegistry.get(activeHash)?.get(currentPeerKey) : null;
+      if (entry) {
+        entry.connected = false;
+        entry.wire = null;
+      }
     });
   };
 
@@ -331,4 +441,11 @@ export function bindWireAccountingAndHandshake(
     torrent.wires.forEach(attachSingleWire);
   }
   torrent.on("wire", attachSingleWire);
+
+  torrent.once?.("close", () => {
+    torrent.removeListener?.("infoHash", syncCreatorEntry);
+    torrent.removeListener?.("metadata", syncCreatorEntry);
+    torrent.removeListener?.("wire", attachSingleWire);
+    torrent._nanflixAccountingBound = false;
+  });
 }

@@ -4,7 +4,7 @@
    ======================================================================== */
 
 import { state } from "../js/state.js";
-import { isValidNanoAddress } from "../js/utils.js";
+import { normalizeNanoAddress, isValidNanoAddress } from "../js/utils.js";
 import { NanFlixP2PLog } from "./console-logs.js";
 import { createNanoWireExtension, normalizePgpFingerprint } from "./nano-handshake.js";
 import {
@@ -19,6 +19,7 @@ import {
   ACTIVE_TRACKERS,
   VIDEO_FILE_REGEX,
   WIRE_CHUNK_BYTES,
+  extractNormalizedInfoHash,
   getActiveTorrent,
   getOrCreateTorrentClient,
   removeTorrentByMagnet
@@ -58,7 +59,7 @@ function resolveLocalBep10Credentials() {
   const id = state.identity || {};
   const winId = typeof window !== "undefined" ? window.appState?.identity || {} : {};
 
-  const wallet = String(
+  const rawWallet = String(
     id.activeNanoAddress ||
       id.nanoAddress ||
       id.wallet ||
@@ -78,33 +79,15 @@ function resolveLocalBep10Credentials() {
     (typeof localStorage !== "undefined" ? localStorage.getItem("nanflix_pgp_fingerprint") : "") ||
     "";
 
+  const wallet = normalizeNanoAddress(rawWallet);
   const pgpFingerprint = normalizePgpFingerprint(rawPgp);
-  const trustState = String(id.trustState || winId.trustState || "TRUST_ALLY").trim();
+  const trustState = String(id.trustState || winId.trustState || "TRUST_ALLY").trim().toUpperCase();
 
   return {
-    wallet: isValidNanoAddress(wallet) ? wallet.toLowerCase().replace(/^xrb_/, "nano_") : "",
+    wallet: isValidNanoAddress(wallet) ? wallet : "",
     pgpFingerprint,
     trustState
   };
-}
-
-function attachExtensionToTorrentWires(torrent, nanoWireExtension) {
-  if (!torrent || typeof nanoWireExtension !== "function") return;
-
-  const attachWire = (wire) => {
-    if (!wire || wire._nanflixStreamExtBound) return;
-    wire._nanflixStreamExtBound = true;
-    try {
-      wire.use(nanoWireExtension);
-    } catch (err) {
-      NanFlixP2PLog.warn("No se pudo adjuntar extensión de stream al wire:", err?.message || err);
-    }
-  };
-
-  if (Array.isArray(torrent.wires)) {
-    torrent.wires.forEach(attachWire);
-  }
-  torrent.on("wire", attachWire);
 }
 
 export function streamFilmToVideoElement({
@@ -120,14 +103,18 @@ export function streamFilmToVideoElement({
     return Promise.reject(new Error("Motor WebTorrent no disponible."));
   }
 
-  if (!magnetURI || !String(magnetURI).startsWith("magnet:?xt=urn:btih:")) {
+  const normalizedHash = extractNormalizedInfoHash(magnetURI);
+  if (!magnetURI || !String(magnetURI).trim().startsWith("magnet:?") || !normalizedHash) {
     return Promise.reject(new Error("Enlace magnético de proyección inválido."));
   }
 
   let resolvedTorrent = getActiveTorrent(magnetURI);
   let activeStreamController = null;
+  let aborted = false;
 
   const nanoWireExtension = createNanoWireExtension(resolveLocalBep10Credentials, (peerInfo) => {
+    if (aborted) return;
+
     const activeT = resolvedTorrent || getActiveTorrent(magnetURI);
     if (activeT?.infoHash && peerInfo?.peerId && peerInfo?.wallet) {
       registerPeerWalletInRegistry(
@@ -148,12 +135,18 @@ export function streamFilmToVideoElement({
 
   const attachWireAndMedia = (torrent) => {
     resolvedTorrent = torrent;
+    if (aborted) {
+      if (!state.boothActive && torrent && !torrent.destroyed) {
+        removeTorrentByMagnet(magnetURI, { destroyStore: false });
+      }
+      return null;
+    }
+
     if (torrent.paused) {
       torrent.resume();
     }
 
     bindWireAccountingAndHandshake(torrent, nanoWireExtension);
-    attachExtensionToTorrentWires(torrent, nanoWireExtension);
 
     let handleNativeMediaError = null;
     let handleLoadedMetadata = null;
@@ -164,7 +157,7 @@ export function streamFilmToVideoElement({
     let lastAnnouncedSignature = "";
 
     const tryMountMedia = () => {
-      if (mediaMounted || torrent.destroyed) return false;
+      if (aborted || mediaMounted || torrent.destroyed) return false;
 
       const targetVideo = videoElement || document.getElementById("projectorVideo");
       const files = Array.isArray(torrent.files) ? torrent.files : [];
@@ -238,7 +231,7 @@ export function streamFilmToVideoElement({
     if (!tryMountMedia()) {
       NanFlixP2PLog.info("Esperando metadatos de archivo y contenedor <video> para montar stream...");
       retryTimer = setInterval(() => {
-        if (tryMountMedia() || torrent.destroyed) {
+        if (aborted || tryMountMedia() || torrent.destroyed) {
           clearInterval(retryTimer);
           retryTimer = null;
         }
@@ -248,7 +241,7 @@ export function streamFilmToVideoElement({
     onReady?.(torrent);
 
     const statsInterval = setInterval(() => {
-      if (torrent.destroyed) {
+      if (aborted || torrent.destroyed) {
         clearInterval(statsInterval);
         return;
       }
@@ -272,7 +265,7 @@ export function streamFilmToVideoElement({
 
       const targetVideo = videoElement || document.getElementById("projectorVideo");
       const verifiedPeerWallets = (torrent.wires || [])
-        .map((w) => w.nanflixPeerWallet || w.nanflixRemoteNano)
+        .map((w) => normalizeNanoAddress(w.nanflixPeerWallet || w.nanflixRemoteNano))
         .filter((addr) => isValidNanoAddress(addr));
 
       const bufferedSeconds = computeBufferedAheadSeconds(targetVideo);
@@ -295,8 +288,8 @@ export function streamFilmToVideoElement({
         uploadSpeedKB: Number(((torrent.uploadSpeed || 0) / 1024).toFixed(1)),
         uploadedBytes: torrent.uploaded || 0,
         downloadedBytes: torrent.downloaded || 0,
-        uploadedPieces16KB: Math.round((torrent.uploaded || 0) / WIRE_CHUNK_BYTES),
-        downloadedPieces16KB: Math.round((torrent.downloaded || 0) / WIRE_CHUNK_BYTES)
+        uploadedPieces16KB: Math.floor((torrent.uploaded || 0) / WIRE_CHUNK_BYTES),
+        downloadedPieces16KB: Math.floor((torrent.downloaded || 0) / WIRE_CHUNK_BYTES)
       });
     }, 1000);
 
@@ -306,12 +299,13 @@ export function streamFilmToVideoElement({
         return Array.from(
           new Set(
             (torrent.wires || [])
-              .map((w) => w.nanflixPeerWallet || w.nanflixRemoteNano)
+              .map((w) => normalizeNanoAddress(w.nanflixPeerWallet || w.nanflixRemoteNano))
               .filter((addr) => isValidNanoAddress(addr))
           )
         );
       },
       stop({ destroyIfBoothOff = true } = {}) {
+        aborted = true;
         clearInterval(statsInterval);
         if (retryTimer) {
           clearInterval(retryTimer);
@@ -338,6 +332,7 @@ export function streamFilmToVideoElement({
             targetVideo.pause();
           } catch (_) {}
           targetVideo.removeAttribute("src");
+          targetVideo.srcObject = null;
           try {
             targetVideo.load();
           } catch (_) {}
@@ -364,7 +359,6 @@ export function streamFilmToVideoElement({
 
   if (resolvedTorrent) {
     bindWireAccountingAndHandshake(resolvedTorrent, nanoWireExtension);
-    attachExtensionToTorrentWires(resolvedTorrent, nanoWireExtension);
     if (resolvedTorrent.ready) {
       return Promise.resolve(attachWireAndMedia(resolvedTorrent));
     }
@@ -386,7 +380,6 @@ export function streamFilmToVideoElement({
     if (addedTorrent) {
       resolvedTorrent = addedTorrent;
       bindWireAccountingAndHandshake(addedTorrent, nanoWireExtension);
-      attachExtensionToTorrentWires(addedTorrent, nanoWireExtension);
       addedTorrent.once("error", (err) => {
         if (settled) return;
         settled = true;

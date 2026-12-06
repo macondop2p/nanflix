@@ -1,6 +1,6 @@
 /* ========================================================================
    NANFLIX // 35MM — ESTADO DE CONFIGURACIÓN DINÁMICA Y CREDENCIALES
-   ubicacion: nanflix-admin/js/settings-store.js
+   ubicacion: nanflix/admin/js/settings-store.js
    ======================================================================== */
 
 import { ADMIN_CONFIG } from "./config.js";
@@ -9,10 +9,18 @@ import { $, XNO_PER_CHK, logAdmin, xnoToChk, isValidNanoAddress } from "./utils.
 const SETTINGS_STORAGE_KEY = "nanflix_admin_network_settings_v1";
 const SESSION_SECRETS_KEY = "nanflix_admin_session_secrets_v1";
 const NANO_ADDR_STORAGE_KEY = "nanflix_admin_nano_addr";
+const NANO_ADDR_SESSION_KEY = "nanflix_admin_nano_addr";
 const NANO_SEED_SESSION_KEY = "nanflix_admin_nano_seed";
 const NANO_KEYTYPE_SESSION_KEY = "nanflix_admin_nano_keytype";
+const NANO_INDEX_SESSION_KEY = "nanflix_admin_nano_index";
 const DEFAULT_CORS_RPC_URL = "https://rpc.nano.to";
 const LOG_TAG = "[NANFLIX ADMIN // SETTINGS]";
+
+const DEFAULT_FALLBACK_RPC_URLS = Object.freeze([
+  "https://rainstorm.city/api",
+  "https://nodes.nanolify.com/0",
+  "https://nano.app/api/rpc"
+]);
 
 const DEFAULT_FALLBACK_TRACKERS = Object.freeze([
   "wss://tracker.openwebtorrent.com",
@@ -30,6 +38,31 @@ function logSettings(level, message, meta = null) {
   }
 }
 
+function normalizeWalletAddress(addr) {
+  return String(addr || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^xrb_/, "nano_");
+}
+
+function isValidHttpUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || "").trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function isValidWsUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || "").trim());
+    return parsed.protocol === "ws:" || parsed.protocol === "wss:";
+  } catch {
+    return false;
+  }
+}
+
 function getSessionSecretField(field) {
   try {
     const raw = sessionStorage.getItem(SESSION_SECRETS_KEY);
@@ -44,22 +77,34 @@ function getSessionSecretField(field) {
 function getDefaultRuntimeSettings() {
   const configuredRpc = String(ADMIN_CONFIG.dedicatedNode?.nanoRpcUrl || "").trim();
   const defaultRpc =
-    configuredRpc && !configuredRpc.includes("127.0.0.1:7076")
+    configuredRpc && !configuredRpc.includes("127.0.0.1:7076") && isValidHttpUrl(configuredRpc)
       ? configuredRpc
       : DEFAULT_CORS_RPC_URL;
 
+  const fallbackRpcs = Array.isArray(ADMIN_CONFIG.nano?.fallbackRpcUrls) && ADMIN_CONFIG.nano.fallbackRpcUrls.length > 0
+    ? [...ADMIN_CONFIG.nano.fallbackRpcUrls]
+    : [...DEFAULT_FALLBACK_RPC_URLS];
+
+  const rawStoredAddr =
+    sessionStorage.getItem(NANO_ADDR_SESSION_KEY) ||
+    localStorage.getItem(NANO_ADDR_STORAGE_KEY) ||
+    ADMIN_CONFIG.theaterWallet ||
+    "";
+  const normalizedAddr = normalizeWalletAddress(rawStoredAddr);
+
   return {
-    theaterWallet:
-      localStorage.getItem(NANO_ADDR_STORAGE_KEY) ||
-      ADMIN_CONFIG.theaterWallet ||
-      "",
+    theaterWallet: isValidNanoAddress(normalizedAddr) ? normalizedAddr : "",
     pricePerChunkXno: Number(ADMIN_CONFIG.dedicatedNode?.pricePerPieceXno) || XNO_PER_CHK,
     nanoRpcPreset: defaultRpc,
     nanoRpcUrl: defaultRpc,
+    nanoFallbackRpcUrls: fallbackRpcs,
     nanoToApiKey: getSessionSecretField("nanoToApiKey"),
     dedicatedTracker: ADMIN_CONFIG.dedicatedNode?.trackerWsUrl || "ws://localhost:8000",
     dedicatedSeederApi: ADMIN_CONFIG.dedicatedNode?.seederHttpUrl || "http://127.0.0.1:9000/api",
-    sheetsEndpoint: ADMIN_CONFIG.sheetsApi?.endpoint || ""
+    sheetsEndpoint: ADMIN_CONFIG.sheetsApi?.endpoint || "",
+    adminFingerprint: String(ADMIN_CONFIG.adminPgp?.fingerprint || "")
+      .replace(/\s+/g, "")
+      .toUpperCase()
   };
 }
 
@@ -69,11 +114,23 @@ function loadRuntimeSettings() {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw);
+
+    // Purgar cualquier API Key heredada que hubiera quedado persistida en localStorage
+    if (parsed && typeof parsed === "object" && parsed.nanoToApiKey) {
+      const sanitizedStorage = { ...parsed, nanoToApiKey: "" };
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(sanitizedStorage));
+    }
+
+    const parsedWallet = normalizeWalletAddress(parsed?.theaterWallet);
+    const resolvedWallet = isValidNanoAddress(parsedWallet)
+      ? parsedWallet
+      : defaults.theaterWallet;
+
     return {
       ...defaults,
       ...parsed,
-      // La API Key se prioriza desde sessionStorage volátil
-      nanoToApiKey: getSessionSecretField("nanoToApiKey") || parsed.nanoToApiKey || ""
+      theaterWallet: resolvedWallet,
+      nanoToApiKey: getSessionSecretField("nanoToApiKey")
     };
   } catch (err) {
     logSettings("warn", "No se pudo leer configuración guardada; usando valores por defecto.", err);
@@ -88,21 +145,74 @@ let runtimeSettings = loadRuntimeSettings();
    ------------------------------------------------------------------------ */
 
 export function getRuntimeSettings() {
+  const domWallet = normalizeWalletAddress($("theaterWalletInput")?.value);
+  const sessionWallet = normalizeWalletAddress(sessionStorage.getItem(NANO_ADDR_SESSION_KEY));
+  const theaterWallet =
+    (isValidNanoAddress(domWallet) ? domWallet : "") ||
+    (isValidNanoAddress(sessionWallet) ? sessionWallet : "") ||
+    runtimeSettings.theaterWallet ||
+    "";
+
+  const domRate = Number($("pricePerChunkInput")?.value);
+  const pricePerChunkXno =
+    Number.isFinite(domRate) && domRate > 0
+      ? domRate
+      : Number(runtimeSettings.pricePerChunkXno) || XNO_PER_CHK;
+
+  const nanoToApiKey =
+    $("nanoToApiKeyInput")?.value.trim() ||
+    getSessionSecretField("nanoToApiKey") ||
+    runtimeSettings.nanoToApiKey ||
+    "";
+
+  const adminApiSecret =
+    $("adminApiSecretInput")?.value.trim() ||
+    getSessionSecretField("apiSecret") ||
+    "";
+
+  const domRpcUrl = $("nanoRpcUrlInput")?.value.trim();
+  const nanoRpcUrl =
+    domRpcUrl && isValidHttpUrl(domRpcUrl)
+      ? domRpcUrl
+      : runtimeSettings.nanoRpcUrl || DEFAULT_CORS_RPC_URL;
+
+  const domTracker = $("dedicatedTrackerInput")?.value.trim();
+  const dedicatedTracker =
+    domTracker && isValidWsUrl(domTracker)
+      ? domTracker
+      : runtimeSettings.dedicatedTracker || "ws://localhost:8000";
+
+  const domSeederApi = $("dedicatedSeederApiInput")?.value.trim();
+  const dedicatedSeederApi =
+    domSeederApi && isValidHttpUrl(domSeederApi)
+      ? domSeederApi
+      : runtimeSettings.dedicatedSeederApi || "http://127.0.0.1:9000/api";
+
+  const sheetsEndpoint =
+    $("sheetsEndpointInput")?.value.trim() ||
+    runtimeSettings.sheetsEndpoint ||
+    "";
+
   return {
     ...runtimeSettings,
-    nanoRpcUrl:
-      $("nanoRpcUrlInput")?.value.trim() ||
-      runtimeSettings.nanoRpcUrl ||
-      DEFAULT_CORS_RPC_URL,
-    sheetsEndpoint:
-      $("sheetsEndpointInput")?.value.trim() ||
-      runtimeSettings.sheetsEndpoint ||
-      "",
-    nanoToApiKey:
-      $("nanoToApiKeyInput")?.value.trim() ||
-      getSessionSecretField("nanoToApiKey") ||
-      runtimeSettings.nanoToApiKey ||
-      ""
+    theaterWallet,
+    pricePerChunkXno,
+    nanoRpcUrl,
+    nanoToApiKey,
+    nanoRpcApiKey: nanoToApiKey,
+    nanoFallbackRpcUrls:
+      Array.isArray(runtimeSettings.nanoFallbackRpcUrls) && runtimeSettings.nanoFallbackRpcUrls.length > 0
+        ? [...runtimeSettings.nanoFallbackRpcUrls]
+        : [...DEFAULT_FALLBACK_RPC_URLS],
+    dedicatedTracker,
+    dedicatedSeederApi,
+    sheetsEndpoint,
+    adminApiSecret,
+    adminFingerprint: String(
+      runtimeSettings.adminFingerprint || ADMIN_CONFIG.adminPgp?.fingerprint || ""
+    )
+      .replace(/\s+/g, "")
+      .toUpperCase()
   };
 }
 
@@ -121,10 +231,15 @@ export function getEffectiveTrackers() {
     ? [...ADMIN_CONFIG.trackers]
     : [...DEFAULT_FALLBACK_TRACKERS];
 
-  const primary = String(runtimeSettings.dedicatedTracker || "").trim();
+  const liveTracker = $("dedicatedTrackerInput")?.value.trim();
+  const primary =
+    liveTracker && isValidWsUrl(liveTracker)
+      ? liveTracker
+      : String(runtimeSettings.dedicatedTracker || "").trim();
+
   const ordered = primary ? [primary, ...base] : base;
 
-  return [...new Set(ordered.map(u => String(u || "").trim()).filter(Boolean))];
+  return [...new Set(ordered.map(u => String(u || "").trim()).filter(isValidWsUrl))];
 }
 
 /* ------------------------------------------------------------------------
@@ -147,13 +262,14 @@ export function updateTopbarHealthPills() {
   }
 
   const hasSecret = Boolean($("adminApiSecretInput")?.value.trim());
-  const hasEndpoint = Boolean($("sheetsEndpointInput")?.value.trim());
+  const endpointVal = $("sheetsEndpointInput")?.value.trim() || "";
+  const hasValidEndpoint = Boolean(endpointVal) && isValidHttpUrl(endpointVal);
   if (sheetsPill) {
-    sheetsPill.textContent = hasSecret && hasEndpoint
+    sheetsPill.textContent = hasSecret && hasValidEndpoint
       ? "SHEETS API: LISTO"
       : "SHEETS API: SIN SECRETO";
-    sheetsPill.classList.toggle("pill-ok", hasSecret && hasEndpoint);
-    sheetsPill.classList.toggle("pill-warn", !(hasSecret && hasEndpoint));
+    sheetsPill.classList.toggle("pill-ok", hasSecret && hasValidEndpoint);
+    sheetsPill.classList.toggle("pill-warn", !(hasSecret && hasValidEndpoint));
   }
 }
 
@@ -231,6 +347,8 @@ export function clearSessionSecrets() {
   sessionStorage.removeItem(SESSION_SECRETS_KEY);
   sessionStorage.removeItem(NANO_SEED_SESSION_KEY);
   sessionStorage.removeItem(NANO_KEYTYPE_SESSION_KEY);
+  sessionStorage.removeItem(NANO_INDEX_SESSION_KEY);
+  sessionStorage.removeItem(NANO_ADDR_SESSION_KEY);
 
   runtimeSettings.nanoToApiKey = "";
 
@@ -262,7 +380,7 @@ export function clearSessionSecrets() {
 
 export function saveNetworkSettingsFromForm() {
   const rawWallet = $("theaterWalletInput")?.value.trim() || "";
-  const normalizedWallet = rawWallet ? rawWallet.replace(/^xrb_/i, "nano_").toLowerCase() : "";
+  const normalizedWallet = rawWallet ? normalizeWalletAddress(rawWallet) : "";
 
   if (normalizedWallet && !isValidNanoAddress(normalizedWallet)) {
     logSettings("warn", `Dirección Nano rechazada al guardar: ${rawWallet}`);
@@ -270,21 +388,53 @@ export function saveNetworkSettingsFromForm() {
     return false;
   }
 
+  const nanoRpcUrl = $("nanoRpcUrlInput")?.value.trim() || DEFAULT_CORS_RPC_URL;
+  if (!isValidHttpUrl(nanoRpcUrl)) {
+    alert("La URL del nodo RPC Nano debe comenzar con http:// o https://.");
+    $("nanoRpcUrlInput")?.focus();
+    return false;
+  }
+
+  const dedicatedTracker = $("dedicatedTrackerInput")?.value.trim() || "ws://localhost:8000";
+  if (!isValidWsUrl(dedicatedTracker)) {
+    alert("La URL del Tracker WebSocket dedicado debe comenzar con ws:// o wss://.");
+    $("dedicatedTrackerInput")?.focus();
+    return false;
+  }
+
+  const dedicatedSeederApi = $("dedicatedSeederApiInput")?.value.trim() || "http://127.0.0.1:9000/api";
+  if (!isValidHttpUrl(dedicatedSeederApi)) {
+    alert("La URL de la API HTTP de PTQVI debe comenzar con http:// o https://.");
+    $("dedicatedSeederApiInput")?.focus();
+    return false;
+  }
+
+  const sheetsEndpoint = $("sheetsEndpointInput")?.value.trim() || runtimeSettings.sheetsEndpoint;
+  if (sheetsEndpoint && !isValidHttpUrl(sheetsEndpoint)) {
+    alert("El Endpoint (/exec) de Google Apps Script debe comenzar con https://.");
+    $("sheetsEndpointInput")?.focus();
+    return false;
+  }
+
   const parsedRate = Number($("pricePerChunkInput")?.value);
   const pricePerChunkXno = Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : XNO_PER_CHK;
-  const nanoRpcUrl = $("nanoRpcUrlInput")?.value.trim() || DEFAULT_CORS_RPC_URL;
   const nanoRpcPreset = $("nanoRpcPresetSelect")?.value || nanoRpcUrl;
   const nanoToApiKey = $("nanoToApiKeyInput")?.value.trim() || "";
 
+  if ($("theaterWalletInput") && normalizedWallet) {
+    $("theaterWalletInput").value = normalizedWallet;
+  }
+
   runtimeSettings = {
+    ...runtimeSettings,
     theaterWallet: normalizedWallet,
     pricePerChunkXno,
     nanoRpcPreset,
     nanoRpcUrl,
     nanoToApiKey,
-    dedicatedTracker: $("dedicatedTrackerInput")?.value.trim() || "ws://localhost:8000",
-    dedicatedSeederApi: $("dedicatedSeederApiInput")?.value.trim() || "http://127.0.0.1:9000/api",
-    sheetsEndpoint: $("sheetsEndpointInput")?.value.trim() || runtimeSettings.sheetsEndpoint
+    dedicatedTracker,
+    dedicatedSeederApi,
+    sheetsEndpoint
   };
 
   try {
@@ -327,6 +477,10 @@ export async function testSheetsConnection() {
     alert("Ingresa la URL /exec de Google Apps Script.");
     return false;
   }
+  if (!isValidHttpUrl(endpoint)) {
+    alert("La URL /exec de Google Apps Script no es válida (debe iniciar con https://).");
+    return false;
+  }
   if (!/^https:\/\/script\.google\.com\//i.test(endpoint)) {
     logSettings("warn", `Endpoint Apps Script con dominio inusual: ${endpoint}`);
   }
@@ -345,7 +499,10 @@ export async function testSheetsConnection() {
     const url = new URL(endpoint);
     url.searchParams.set("action", "getCatalogPointer");
 
-    const res = await fetch(url.toString(), { signal: controller.signal });
+    const res = await fetch(url.toString(), {
+      cache: "no-store",
+      signal: controller.signal
+    });
     clearTimeout(timer);
 
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

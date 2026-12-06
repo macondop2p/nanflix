@@ -1,6 +1,6 @@
 /* ========================================================================
    NANFLIX // 35MM — ORQUESTADOR DE CONSOLA ADMINISTRATIVA (XNO + CHK)
-   ubicacion: nanflix-admin/app.js(NO BORRAR)
+   ubicacion: nanflix/admin/app.js (NO BORRAR)
    ======================================================================== */
 
 import { $, logAdmin, isValidNanoAddress } from "./js/utils.js";
@@ -53,6 +53,7 @@ import {
    ------------------------------------------------------------------------ */
 
 const LOG_SCOPE = "NANFLIX ADMIN";
+const ALREADY_FMP4_REGEX = /_fmp4(?:\s*\(\d+\))?\.mp4$/i;
 
 function emitConsole(level, domain, message, meta = null) {
   const tag = `[${LOG_SCOPE} // ${domain}]`;
@@ -72,6 +73,13 @@ function logCabinet(domain, message, { level = "info", ui = true, meta = null } 
   }
 }
 
+function normalizeNanoAddressInput(raw) {
+  return String(raw || "")
+    .replace(/\s+/g, "")
+    .toLowerCase()
+    .replace(/^xrb_/, "nano_");
+}
+
 /* ------------------------------------------------------------------------
    2. ESTADO VOLÁTIL Y REFERENCIAS DEL CONVERSOR fMP4 EN MODAL DE BOBINAS
    ------------------------------------------------------------------------ */
@@ -85,6 +93,8 @@ const fmp4State = {
   durationManuallyEdited: false,
   eventsBound: false
 };
+
+let balanceRequestSeq = 0;
 
 function getFmp4Elements() {
   return {
@@ -137,7 +147,9 @@ function cleanupUncommittedSeed() {
 
   const existing = client.get(prevHash);
   if (existing) {
-    client.remove(prevHash);
+    try {
+      client.remove(prevHash, { destroyStore: true });
+    } catch (_) {}
     logCabinet(
       "WEBTORRENT",
       `Siembra temporal previa (${prevHash.slice(0, 12)}...) liberada de RAM.`,
@@ -182,11 +194,13 @@ function sanitizeAndAutofillMagnetInput(inputEl) {
   }
 
   const walletInput = $("reelCreatorWalletInput");
-  if (walletInput && !walletInput.value.trim() && cleaned.includes("creator_wallet=")) {
+  if (walletInput && !walletInput.value.trim() && /creator_?wallet=/i.test(cleaned)) {
     try {
       const queryPart = cleaned.split("?")[1] || "";
       const params = new URLSearchParams(queryPart);
-      const walletParam = (params.get("creator_wallet") || "").trim().toLowerCase();
+      const rawWalletParam =
+        params.get("creator_wallet") || params.get("creatorWallet") || "";
+      const walletParam = normalizeNanoAddressInput(rawWalletParam);
       if (isValidNanoAddress(walletParam)) {
         walletInput.value = walletParam;
         emitConsole(
@@ -228,6 +242,7 @@ function bindCatalogAndModalEvents() {
 
   $("openNewReelModalBtn")?.addEventListener("click", () => {
     emitConsole("info", "CATALOG", "Abriendo modal para nueva bobina 35mm.");
+    if (modal) modal.dataset.keepSeedAlive = "";
     resetReelFmp4ConverterUI({ discardUncommittedSeed: true });
     openReelModal(-1);
   });
@@ -267,6 +282,9 @@ function bindCatalogAndModalEvents() {
   });
 
   modal?.addEventListener("close", () => {
+    // Evitar limpiar fmp4State mientras handleSaveReelForm cierra el diálogo programáticamente
+    if (fmp4State.isSavingReel) return;
+
     const keepSeedAlive =
       fmp4State.seedCommitted || modal?.dataset.keepSeedAlive === "true";
     resetReelFmp4ConverterUI({ discardUncommittedSeed: !keepSeedAlive });
@@ -288,9 +306,17 @@ function bindCatalogAndModalEvents() {
   });
 
   $("reelCreatorWalletInput")?.addEventListener("input", (e) => {
-    const cleaned = String(e.target.value || "").replace(/\s+/g, "").toLowerCase();
-    if (e.target.value !== cleaned) {
-      e.target.value = cleaned;
+    const input = e.target;
+    const raw = String(input.value || "");
+    const cleaned = normalizeNanoAddressInput(raw);
+    if (raw !== cleaned) {
+      const cursor = input.selectionStart ?? cleaned.length;
+      const delta = cleaned.length - raw.length;
+      input.value = cleaned;
+      const nextPos = Math.max(0, Math.min(cleaned.length, cursor + delta));
+      try {
+        input.setSelectionRange(nextPos, nextPos);
+      } catch (_) {}
     }
   });
 
@@ -307,6 +333,10 @@ function bindCatalogAndModalEvents() {
 
     const ui = getFmp4Elements();
     sanitizeAndAutofillMagnetInput(ui.magnetInput);
+
+    if (ui.creatorWalletInput) {
+      ui.creatorWalletInput.value = normalizeNanoAddressInput(ui.creatorWalletInput.value);
+    }
 
     fmp4State.isSavingReel = true;
     if (ui.saveReelBtn) ui.saveReelBtn.disabled = true;
@@ -343,6 +373,7 @@ function bindCatalogAndModalEvents() {
       });
     }
     if (e.target.closest('[data-action="edit"]')) {
+      if (modal) modal.dataset.keepSeedAlive = "";
       resetReelFmp4ConverterUI({ discardUncommittedSeed: true });
       fmp4State.durationManuallyEdited = true;
     }
@@ -398,7 +429,7 @@ function handleRawVideoSelection(file) {
   if (ui.resultGrid) ui.resultGrid.hidden = true;
   if (ui.progressWrap) ui.progressWrap.hidden = true;
 
-  if (/_fmp4\.mp4$/i.test(file.name)) {
+  if (ALREADY_FMP4_REGEX.test(file.name)) {
     if (ui.convertBtn) ui.convertBtn.disabled = true;
     if (ui.statusBadge) ui.statusBadge.textContent = "⚠ ARCHIVO YA FRAGMENTADO (_FMP4)";
     emitConsole("warn", "FMP4", `Archivo rechazado por sufijo _FMP4: "${file.name}"`);
@@ -542,6 +573,7 @@ function bindReelFmp4ConverterEvents() {
 }
 
 async function refreshAdminNanoBalanceUI() {
+  const reqId = ++balanceRequestSeq;
   const balanceBadge = $("adminNanoBalanceDisplay");
   const walletPill = $("adminActiveWalletPill");
   const unlocked = isAdminWalletUnlocked();
@@ -550,7 +582,8 @@ async function refreshAdminNanoBalanceUI() {
     localStorage.getItem("nanflix_admin_nano_addr") ||
     $("theaterWalletInput")?.value.trim() ||
     "";
-  const savedAddr = isValidNanoAddress(rawAddr) ? rawAddr.toLowerCase() : "";
+  const normalizedAddr = normalizeNanoAddressInput(rawAddr);
+  const savedAddr = isValidNanoAddress(normalizedAddr) ? normalizedAddr : "";
 
   if (walletPill) {
     if (unlocked && savedAddr) {
@@ -565,8 +598,15 @@ async function refreshAdminNanoBalanceUI() {
     }
   }
 
+  if (!savedAddr && !unlocked) {
+    if (balanceBadge) balanceBadge.textContent = "Balance: —";
+    return;
+  }
+
   try {
-    const res = await getAdminWalletBalance();
+    const res = await getAdminWalletBalance(savedAddr || undefined);
+    if (reqId !== balanceRequestSeq) return;
+
     if (!res.ok) {
       if (balanceBadge) balanceBadge.textContent = "Balance: —";
       return;
@@ -576,6 +616,7 @@ async function refreshAdminNanoBalanceUI() {
       balanceBadge.textContent = `Balance: ${res.balanceXno} XNO${pendingTag}`;
     }
   } catch (err) {
+    if (reqId !== balanceRequestSeq) return;
     emitConsole("warn", "WALLET", `No se pudo actualizar balance Nano en UI: ${err.message}`);
   }
 }
@@ -728,6 +769,20 @@ function bindTelemetryEvents() {
   emitConsole("debug", "EVENTS", "Eventos de telemetría vinculados.");
 }
 
+function bindBeforeUnloadGuard() {
+  window.addEventListener("beforeunload", (e) => {
+    const client = window.adminTorrentClient;
+    const activeTorrents = Array.isArray(client?.torrents)
+      ? client.torrents.filter((t) => t && !t.destroyed)
+      : [];
+
+    if (fmp4State.isConverting || fmp4State.isSavingReel || activeTorrents.length > 0) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+}
+
 /* ------------------------------------------------------------------------
    4. API DE DEPURACIÓN Y CICLO DE ARRANQUE DE CABINA
    ------------------------------------------------------------------------ */
@@ -777,6 +832,7 @@ function initAdminApp() {
     bindSettingsEvents();
     bindTelemetryEvents();
     bindTrackersTabEvents();
+    bindBeforeUnloadGuard();
 
     // Fase 4: Sincronizar tarifa, directorio comunitario y balance Nano con nodos activos
     emitConsole("debug", "BOOT", "Fase 4/4: Sincronizando nodos dedicados, trackers y billetera Nano...");

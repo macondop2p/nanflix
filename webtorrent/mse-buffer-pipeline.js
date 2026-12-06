@@ -13,6 +13,7 @@ import {
 const MP4_EXT_REGEX = /\.(mp4|m4v)$/i;
 const MAX_COALESCE_BYTES = 262144; // 256 KB por appendBuffer
 const MAX_QUEUE_CHUNKS = 12;
+const MAX_PENDING_BYTES = 4 * 1024 * 1024; // 4 MB máximo en cola RAM
 const MAX_SNIFF_BYTES = 8 * 1024 * 1024; // 8 MB máximo de inspección de cabecera
 const BUFFER_HIGH_WATER_SEC = 18;
 const BUFFER_LOW_WATER_SEC = 8;
@@ -43,6 +44,15 @@ function isSourceBufferAttached(mediaSource, sourceBuffer) {
 export function mountViaWebTorrentRenderTo(videoFile, videoElement, onError) {
   let srcObserver = null;
 
+  const disconnectObserver = () => {
+    if (srcObserver) {
+      try {
+        srcObserver.disconnect();
+      } catch (_) {}
+      srcObserver = null;
+    }
+  };
+
   try {
     srcObserver = new MutationObserver(() => {
       const currentSrc = videoElement.currentSrc || videoElement.src || "";
@@ -54,8 +64,7 @@ export function mountViaWebTorrentRenderTo(videoFile, videoElement, onError) {
           "Modo de reproducción: BLOB COMPLETO (el contenedor requiere descarga íntegra antes de reproducir)."
         );
       }
-      srcObserver?.disconnect();
-      srcObserver = null;
+      disconnectObserver();
     });
     srcObserver.observe(videoElement, { attributes: true, attributeFilter: ["src"] });
   } catch (_) {}
@@ -69,8 +78,7 @@ export function mountViaWebTorrentRenderTo(videoFile, videoElement, onError) {
       maxBlobLength: 1024 * 1024 * 1024
     },
     (err) => {
-      srcObserver?.disconnect();
-      srcObserver = null;
+      disconnectObserver();
 
       if (err) {
         NanFlixP2PLog.error("Error de decodificación MSE/Blob en renderTo():", err.message || err);
@@ -85,6 +93,8 @@ export function mountViaWebTorrentRenderTo(videoFile, videoElement, onError) {
       }
     }
   );
+
+  return disconnectObserver;
 }
 
 export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
@@ -94,8 +104,14 @@ export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
     MP4_EXT_REGEX.test(videoFile?.name || "");
 
   if (!canUseMse) {
-    mountViaWebTorrentRenderTo(videoFile, videoElement, onError);
-    return { destroy() {}, onSeek() {}, kick() {} };
+    const cleanupFallback = mountViaWebTorrentRenderTo(videoFile, videoElement, onError);
+    return {
+      destroy() {
+        cleanupFallback?.();
+      },
+      onSeek() {},
+      kick() {}
+    };
   }
 
   let activeReadStream = null;
@@ -112,9 +128,9 @@ export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
   let backpressureTimer = null;
   let resumeWatchdogTimer = null;
   let wakeUpBufferPump = null;
+  let cleanupFallbackObserver = null;
 
-  const sniffChunks = [];
-  let sniffedBytes = 0;
+  let sniffBuffer = new Uint8Array(0);
 
   NanFlixP2PLog.info(`[MSE 1/4] Leyendo cabecera ISO BMFF de "${videoFile.name}"...`);
 
@@ -133,6 +149,12 @@ export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
 
   const cleanupAll = () => {
     pumpCallback = null;
+    sniffBuffer = new Uint8Array(0);
+
+    if (cleanupFallbackObserver) {
+      cleanupFallbackObserver();
+      cleanupFallbackObserver = null;
+    }
     if (wakeUpBufferPump && videoElement) {
       videoElement.removeEventListener("timeupdate", wakeUpBufferPump);
       videoElement.removeEventListener("waiting", wakeUpBufferPump);
@@ -183,7 +205,7 @@ export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
     fellBackToRenderTo = true;
     NanFlixP2PLog.warn(`${reason} Delegando a WebTorrent renderTo()...`);
     cleanupAll();
-    mountViaWebTorrentRenderTo(videoFile, videoElement, onError);
+    cleanupFallbackObserver = mountViaWebTorrentRenderTo(videoFile, videoElement, onError);
   };
 
   const bindInitialSniffStream = (stream) => {
@@ -192,19 +214,30 @@ export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
 
       const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
       bytesReadFromTorrent += bytes.byteLength;
-      sniffChunks.push(bytes);
-      sniffedBytes += bytes.byteLength;
+      sniffBuffer =
+        sniffBuffer.byteLength === 0 ? bytes : concatUint8Arrays([sniffBuffer, bytes]);
 
-      const combined = concatUint8Arrays(sniffChunks);
-      const probe = inspectIsoBmffHeader(combined);
-
+      const probe = inspectIsoBmffHeader(sniffBuffer);
       const fileLen = Number(videoFile.length) || 0;
-      if (!probe.ready && sniffedBytes < MAX_SNIFF_BYTES && (fileLen === 0 || sniffedBytes < fileLen)) {
+
+      if (
+        !probe.ready &&
+        sniffBuffer.byteLength < MAX_SNIFF_BYTES &&
+        (fileLen === 0 || sniffBuffer.byteLength < fileLen)
+      ) {
         return;
       }
 
+      const initialPayload = sniffBuffer;
+      sniffBuffer = new Uint8Array(0);
       headerResolved = true;
-      sniffChunks.length = 0;
+
+      if (!probe.ready) {
+        fallbackToStandardPlayer(
+          "Cabecera fMP4 no resuelta en los primeros 8 MB (moov extenso o al final)."
+        );
+        return;
+      }
 
       if (!probe.isFragmented) {
         fallbackToStandardPlayer(
@@ -220,7 +253,7 @@ export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
         return;
       }
 
-      openMsePipeline(probe, combined);
+      openMsePipeline(probe, initialPayload);
     });
 
     stream.on("end", () => {
@@ -250,9 +283,33 @@ export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
     objectUrl = URL.createObjectURL(mediaSource);
 
     const pendingChunks = [initialBytes];
+    let pendingBytes = initialBytes.byteLength;
     let autoplayTriggered = false;
     let appendedCount = 0;
     let quotaRetryCount = 0;
+
+    const pushPendingChunk = (bytes) => {
+      pendingChunks.push(bytes);
+      pendingBytes += bytes.byteLength;
+    };
+
+    const unshiftPendingChunk = (bytes) => {
+      pendingChunks.unshift(bytes);
+      pendingBytes += bytes.byteLength;
+    };
+
+    const shiftPendingChunk = () => {
+      const next = pendingChunks.shift();
+      if (next) {
+        pendingBytes = Math.max(0, pendingBytes - next.byteLength);
+      }
+      return next;
+    };
+
+    const clearPendingQueue = () => {
+      pendingChunks.length = 0;
+      pendingBytes = 0;
+    };
 
     const bindReadStreamListeners = (stream) => {
       stream.removeAllListeners?.("data");
@@ -263,7 +320,7 @@ export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
         if (aborted || fellBackToRenderTo) return;
         const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
         bytesReadFromTorrent += bytes.byteLength;
-        pendingChunks.push(bytes);
+        pushPendingChunk(bytes);
         pumpQueue();
       });
 
@@ -307,7 +364,9 @@ export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
         (typeof activeReadStream.isPaused === "function" && activeReadStream.isPaused());
 
       const shouldPause =
-        bufferedAhead >= BUFFER_HIGH_WATER_SEC || pendingChunks.length >= MAX_QUEUE_CHUNKS;
+        bufferedAhead >= BUFFER_HIGH_WATER_SEC ||
+        pendingChunks.length >= MAX_QUEUE_CHUNKS ||
+        pendingBytes >= MAX_PENDING_BYTES;
 
       if (shouldPause && !streamCurrentlyPaused) {
         isStreamPaused = true;
@@ -318,6 +377,7 @@ export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
         !shouldPause &&
         bufferedAhead <= BUFFER_LOW_WATER_SEC &&
         pendingChunks.length < Math.ceil(MAX_QUEUE_CHUNKS / 2) &&
+        pendingBytes < Math.floor(MAX_PENDING_BYTES / 2) &&
         streamCurrentlyPaused
       ) {
         isStreamPaused = false;
@@ -350,12 +410,12 @@ export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
     const takeNextCoalescedBuffer = () => {
       if (pendingChunks.length === 0) return null;
       if (pendingChunks.length === 1) {
-        return toExactArrayBuffer(pendingChunks.shift());
+        return toExactArrayBuffer(shiftPendingChunk());
       }
       const batch = [];
       let batchBytes = 0;
       while (pendingChunks.length > 0 && batchBytes < MAX_COALESCE_BYTES) {
-        const next = pendingChunks.shift();
+        const next = shiftPendingChunk();
         batch.push(next);
         batchBytes += next.byteLength;
       }
@@ -397,7 +457,7 @@ export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
       if (!sourceBuffer) return;
 
       if (!isSourceBufferAttached(mediaSource, sourceBuffer)) {
-        pendingChunks.length = 0;
+        clearPendingQueue();
         abortWithFatalMseError(new Error("MSE_SOURCE_BUFFER_DETACHED"));
         return;
       }
@@ -429,13 +489,13 @@ export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
       } catch (appendErr) {
         if (appendErr?.name === "QuotaExceededError" && quotaRetryCount < 3) {
           quotaRetryCount += 1;
-          pendingChunks.unshift(new Uint8Array(nextBuf));
+          unshiftPendingChunk(new Uint8Array(nextBuf));
           if (prunePlayedBuffer()) return;
         }
         if (appendedCount === 0 && sourceBuffer.mode === "segments") {
           try {
             sourceBuffer.mode = "sequence";
-            pendingChunks.unshift(new Uint8Array(nextBuf));
+            unshiftPendingChunk(new Uint8Array(nextBuf));
             pumpQueue();
             return;
           } catch (_) {}
@@ -447,7 +507,7 @@ export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
           return;
         }
         NanFlixP2PLog.error(`Error MSE appendBuffer (#${appendedCount + 1}):`, appendErr.message);
-        pendingChunks.length = 0;
+        clearPendingQueue();
         abortWithFatalMseError(appendErr);
       }
     };
@@ -492,7 +552,7 @@ export function mountSmartProgressiveStream(videoFile, videoElement, onError) {
             return;
           }
           NanFlixP2PLog.error("Error interno en SourceBuffer MSE durante reproducción fMP4.");
-          pendingChunks.length = 0;
+          clearPendingQueue();
           abortWithFatalMseError(new Error("MSE_SOURCE_BUFFER_ERROR"));
         });
 

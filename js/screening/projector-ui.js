@@ -31,6 +31,12 @@ export function updateEscrowStatusUI(statusMode, preAuthorizedEscrowXno) {
   } else if (statusMode === "SETTLING") {
     kickerEl.textContent = "FIRMANDO BLOQUES SEND EN RED NANO...";
     stubEl.textContent = "RPC...";
+  } else if (statusMode === "REFUNDED") {
+    kickerEl.textContent = "↩ ESCROW REEMBOLSADO A TU SALDO";
+    stubEl.textContent = "REEMBOLSO";
+  } else if (statusMode === "FAILED") {
+    kickerEl.textContent = "⚠ ERROR RPC EN LIQUIDACIÓN (ESCROW RETENIDO)";
+    stubEl.textContent = "REINTENTO";
   } else {
     kickerEl.textContent = `PRE-AUTORIZADO: ${formatChkWithXno(preAuthorizedEscrowXno, { compactChk: true })} (PISO ${MIN_FLOOR_CHK} CHK)`;
     stubEl.textContent = "ESCROW";
@@ -42,6 +48,10 @@ export function updateScreeningCostDisplay(session) {
   const senderAddr = normalizeNanoAddress(state.identity?.activeNanoAddress);
   const split = resolveFilmSplitPolicy(film, senderAddr);
 
+  const creatorPct = Number(split.creatorPct ?? Math.round((split.creator || 0) * 100));
+  const nodesPct = Number(split.nodesPct ?? Math.round((split.nodes || 0) * 100));
+  const theaterPct = Number(split.theaterPct ?? Math.round((split.theater || 0) * 100));
+
   const creatorLabelEl = $("splitCreatorsLabel");
   const boothLabelEl = $("splitBoothLabel");
   const theaterLabelEl = $("splitTheaterLabel");
@@ -49,17 +59,14 @@ export function updateScreeningCostDisplay(session) {
   if (creatorLabelEl) {
     creatorLabelEl.textContent =
       split.mode === "LICENSED"
-        ? "CREADORES Y AUTORES (50%)"
-        : "LICENCIA LIBRE COMUNITARIA (0%)";
+        ? `CREADORES Y AUTORES (${creatorPct}%)`
+        : `LICENCIA LIBRE COMUNITARIA (${creatorPct}%)`;
   }
   if (boothLabelEl) {
-    boothLabelEl.textContent =
-      split.mode === "LICENSED"
-        ? "NODOS P2P APORTANTES (40%)"
-        : "NODOS P2P APORTANTES (90%)";
+    boothLabelEl.textContent = `NODOS P2P APORTANTES (${nodesPct}%)`;
   }
   if (theaterLabelEl) {
-    theaterLabelEl.textContent = "TEATRO, VITRINAS Y PÁGINA (10%)";
+    theaterLabelEl.textContent = `TEATRO, VITRINAS Y PÁGINA (${theaterPct}%)`;
   }
 
   const hasActivity = session.exactConsumedChk > 0 || session.autoSettlementDone;
@@ -107,7 +114,7 @@ export function syncReelAnimationWithChunks(swarmStats) {
   const downChunks = Number(swarmStats.downloadedPieces16KB || 0);
   const upChunks = Number(swarmStats.uploadedPieces16KB || 0);
   const totalChunks = downChunks + upChunks;
-  const progressPct = Number(swarmStats.progress || 0);
+  const progressPct = Math.max(0, Math.min(100, Number(swarmStats.progress || 0)));
 
   const progressFrames = Math.round((progressPct / 100) * count);
   const shutterOffset = totalChunks > 0 ? totalChunks % count : 0;
@@ -121,12 +128,15 @@ export function syncReelAnimationWithChunks(swarmStats) {
 
 export function updateLiveRoomTelemetry(film, swarmStats, controllerWallets = []) {
   if (!film) return;
-  const livePeers = swarmStats.peers || 0;
+  const livePeers = Number(swarmStats.peers) || 0;
+  const baseAudience = Number(film.audience) || 0;
+  const baseProjectionists = Number(film.projectionists) || 0;
+
   const verifiedWallets = Array.from(
     new Set(
       [...(controllerWallets || []), ...(swarmStats.peerWallets || [])]
         .map(normalizeNanoAddress)
-        .filter(addr => isValidNanoAddress(addr))
+        .filter((addr) => isValidNanoAddress(addr))
     )
   );
 
@@ -138,11 +148,29 @@ export function updateLiveRoomTelemetry(film, swarmStats, controllerWallets = []
     chunksEl.textContent = `↓${swarmStats.downloadedPieces16KB || 0} / ↑${swarmStats.uploadedPieces16KB || 0} CHK`;
   }
   if (audienceEl) {
-    audienceEl.textContent = film.audience + 1 + livePeers;
+    audienceEl.textContent = baseAudience + 1 + livePeers;
   }
   if (projEl) {
-    projEl.textContent = Math.max(film.projectionists, verifiedWallets.length);
+    projEl.textContent = Math.max(baseProjectionists, verifiedWallets.length);
   }
+}
+
+function syncCanvasResolution(canvas, ctx) {
+  const rect = canvas.getBoundingClientRect();
+  const cssWidth = Math.max(320, Math.round(rect.width || canvas.clientWidth || 720));
+  const cssHeight = Math.max(200, Math.round(rect.height || canvas.clientHeight || 405));
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+
+  const targetW = Math.round(cssWidth * dpr);
+  const targetH = Math.round(cssHeight * dpr);
+
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { width: cssWidth, height: cssHeight };
 }
 
 export function startProjectorCanvasLoop({ getSwarmStats, getSession, isVideoRendering, getError }) {
@@ -155,6 +183,7 @@ export function startProjectorCanvasLoop({ getSwarmStats, getSession, isVideoRen
   }
 
   const ctx = canvas.getContext("2d");
+  if (!ctx) return;
 
   function drawFrame() {
     if (!$("screeningModal")?.classList.contains("open")) {
@@ -163,6 +192,7 @@ export function startProjectorCanvasLoop({ getSwarmStats, getSession, isVideoRen
     }
 
     if (!isVideoRendering()) {
+      const { width, height } = syncCanvasResolution(canvas, ctx);
       const stats = getSwarmStats();
       const session = getSession();
       const lastError = getError();
@@ -177,17 +207,20 @@ export function startProjectorCanvasLoop({ getSwarmStats, getSession, isVideoRen
         ? Math.max(MIN_FLOOR_CHK, Math.round(session.exactConsumedChk))
         : 0;
 
+      const isCompact = width < 480;
+      const radius = isCompact ? 46 : 68;
+      const cx = width / 2;
+      const cy = height / 2 - (isCompact ? 14 : 10);
+
       ctx.fillStyle = "#0b0a09";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillRect(0, 0, width, height);
 
       ctx.strokeStyle = "rgba(234, 230, 223, 0.15)";
       ctx.lineWidth = 2;
-      ctx.strokeRect(24, 18, canvas.width - 48, canvas.height - 36);
+      ctx.strokeRect(18, 14, width - 36, height - 28);
 
-      const cx = canvas.width / 2;
-      const cy = canvas.height / 2;
       ctx.beginPath();
-      ctx.arc(cx, cy, 68, 0, Math.PI * 2);
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
       ctx.strokeStyle = "#EAE6DF";
       ctx.lineWidth = 3;
       ctx.stroke();
@@ -195,22 +228,24 @@ export function startProjectorCanvasLoop({ getSwarmStats, getSession, isVideoRen
       const angle = ((totalChunks % 24) / 24) * (Math.PI * 2);
       ctx.beginPath();
       ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + Math.cos(angle) * 68, cy + Math.sin(angle) * 68);
+      ctx.lineTo(cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius);
       ctx.strokeStyle = "#00F0FF";
       ctx.lineWidth = 3;
       ctx.stroke();
 
+      const maxTextWidth = width - 48;
       ctx.fillStyle = "#EAE6DF";
-      ctx.font = "bold 15px 'Courier New', monospace";
+      ctx.font = `bold ${isCompact ? 12 : 15}px 'Courier New', monospace`;
       ctx.textAlign = "center";
       ctx.fillText(
         `CHUNKS (${WIRE_CHUNK_BYTES / 1024}KB): ↓${downChunks} / ↑${upChunks} (${formatChk(effectiveDisplayChk, { compact: true })}) | PEERS: ${peers}`,
         cx,
-        cy + 98
+        cy + radius + 28,
+        maxTextWidth
       );
 
       ctx.fillStyle = lastError ? "#FF5500" : "rgba(234, 230, 223, 0.7)";
-      ctx.font = "12px 'Courier New', monospace";
+      ctx.font = `${isCompact ? 11 : 12}px 'Courier New', monospace`;
       const statusText = lastError
         ? `ERROR DE BOBINA: ${lastError.slice(0, 62)}`
         : Number(stats.progress) >= 100
@@ -219,7 +254,7 @@ export function startProjectorCanvasLoop({ getSwarmStats, getSession, isVideoRen
             ? "ENLAZANDO PROYECCIONISTAS EN SWARM..."
             : `STREAMING P2P: ${stats.progress}% | BÚFER: ${bufferedSec}s (${stats.downloadSpeedKB} KB/s)`;
 
-      ctx.fillText(statusText, cx, cy + 120);
+      ctx.fillText(statusText, cx, cy + radius + 50, maxTextWidth);
     }
 
     state.projectorRafId = requestAnimationFrame(drawFrame);

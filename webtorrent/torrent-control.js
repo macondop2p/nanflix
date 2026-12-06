@@ -6,12 +6,19 @@
 import {
   WIRE_CHUNK_BYTES,
   PRICE_PER_PIECE,
+  torrentPeerRegistry,
   getOrCreateTorrentClient,
   getActiveTorrent,
   removeTorrentByMagnet
 } from "./wt-client.js";
 
-import { extractCreatorWalletFromMagnet } from "./wire-accounting.js";
+import {
+  normalizePeerKey,
+  extractCreatorWalletFromMagnet,
+  recordPeerChunkActivity,
+  registerPeerWalletInRegistry,
+  bindWireAccountingAndHandshake
+} from "./wire-accounting.js";
 import { fetchTextFromMagnet } from "./magnet-text-fetcher.js";
 import { streamFilmToVideoElement } from "./progressive-stream.js";
 import {
@@ -22,10 +29,15 @@ import {
 export {
   WIRE_CHUNK_BYTES,
   PRICE_PER_PIECE,
+  torrentPeerRegistry,
   getOrCreateTorrentClient,
   getActiveTorrent,
   removeTorrentByMagnet,
+  normalizePeerKey,
   extractCreatorWalletFromMagnet,
+  recordPeerChunkActivity,
+  registerPeerWalletInRegistry,
+  bindWireAccountingAndHandshake,
   fetchTextFromMagnet,
   streamFilmToVideoElement,
   setBoothSeedingState,
@@ -36,10 +48,15 @@ if (typeof window !== "undefined") {
   window.NanflixP2P = Object.freeze({
     WIRE_CHUNK_BYTES,
     PRICE_PER_PIECE,
+    torrentPeerRegistry,
     getOrCreateTorrentClient,
     getActiveTorrent,
     removeTorrentByMagnet,
+    normalizePeerKey,
     extractCreatorWalletFromMagnet,
+    recordPeerChunkActivity,
+    registerPeerWalletInRegistry,
+    bindWireAccountingAndHandshake,
     fetchTextFromMagnet,
     streamFilmToVideoElement,
     setBoothSeedingState,

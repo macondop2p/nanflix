@@ -3,6 +3,7 @@
    ubicacion: nanflix-pwa/webtorrent/nano-handshake.js (NO BORRAR)
    ======================================================================== */
 
+import { state } from "../js/state.js";
 import { NanFlixP2PLog } from "./console-logs.js";
 
 export const EXTENSION_NAME = "nanflix_xno_wire";
@@ -10,6 +11,8 @@ const NANO_ADDRESS_REGEX = /^(?:nano|xrb)_[13][13456789abcdefghijkmnopqrstuwxyz]
 const PGP_FINGERPRINT_REGEX = /^[0-9A-F]{16,40}$/i;
 const HEX_40_REGEX = /^[0-9a-f]{40}$/i;
 const NANO_TX_HASH_REGEX = /^[0-9A-F]{64}$/i;
+const MAX_WIRE_PAYLOAD_BYTES = 4096;
+const ALLOWED_TRUST_STATES = new Set(["TRUST_MINGUERO", "TRUST_ALLY", "TRUST_MITA"]);
 
 function decodeWireText(raw) {
   if (raw === null || raw === undefined) return "";
@@ -32,6 +35,11 @@ export function normalizePgpFingerprint(raw) {
   if (!str) return "";
   const clean = str.replace(/\s+/g, "").toUpperCase();
   return PGP_FINGERPRINT_REGEX.test(clean) ? clean : "";
+}
+
+function normalizeTrustState(raw, fallback = "TRUST_ALLY") {
+  const clean = decodeWireText(raw).toUpperCase();
+  return ALLOWED_TRUST_STATES.has(clean) ? clean : fallback;
 }
 
 function normalizePeerIdHex(rawPeerId, fallback = "") {
@@ -63,6 +71,7 @@ function decodePayloadObject(raw) {
   if (typeof raw === "object" && !(raw instanceof Uint8Array) && !ArrayBuffer.isView(raw)) {
     return Array.isArray(raw) ? null : raw;
   }
+  if (raw.byteLength > MAX_WIRE_PAYLOAD_BYTES) return null;
   try {
     const text = new TextDecoder("utf-8").decode(raw).trim();
     const startIdx = text.indexOf("{");
@@ -75,32 +84,59 @@ function decodePayloadObject(raw) {
   }
 }
 
-function readFallbackCredentialsFromSession() {
-  if (typeof window === "undefined") {
-    return { wallet: "", pgpFingerprint: "", trustState: "TRUST_ALLY" };
+function readStoredSessionIdentity() {
+  if (typeof localStorage === "undefined") return {};
+  for (const key of ["nanflix_35mm_prod_session_v1", "nanflix_35mm_session_v1"]) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (parsed?.identity && typeof parsed.identity === "object") {
+        return parsed.identity;
+      }
+    } catch (_) {}
   }
-  const appState = window.appState || {};
-  const id = appState.identity || {};
+  return {};
+}
+
+function readFallbackCredentialsFromSession() {
+  const liveId = state?.identity || {};
+  const appState = typeof window !== "undefined" ? window.appState || {} : {};
+  const winId = appState.identity || {};
+  const storedId = readStoredSessionIdentity();
 
   const rawWallet =
-    id.activeNanoAddress ||
-    id.nanoAddress ||
-    id.wallet ||
+    liveId.activeNanoAddress ||
+    liveId.nanoAddress ||
+    liveId.wallet ||
+    winId.activeNanoAddress ||
+    winId.nanoAddress ||
+    winId.wallet ||
     appState.activeNanoAddress ||
     appState.myWallet ||
+    storedId.activeNanoAddress ||
+    storedId.sovereign?.nanoAddress ||
     (typeof localStorage !== "undefined" ? localStorage.getItem("nanflix_nano_address") : "") ||
     "";
 
   const rawPgp =
-    id.activePgpFingerprint ||
-    id.sovereign?.pgpFingerprint ||
-    id.pgpFingerprint ||
+    liveId.activePgpFingerprint ||
+    liveId.sovereign?.pgpFingerprint ||
+    liveId.pgpFingerprint ||
+    winId.activePgpFingerprint ||
+    winId.sovereign?.pgpFingerprint ||
+    winId.pgpFingerprint ||
     appState.activePgpFingerprint ||
     appState.pgpFingerprint ||
+    storedId.activePgpFingerprint ||
+    storedId.sovereign?.pgpFingerprint ||
     (typeof localStorage !== "undefined" ? localStorage.getItem("nanflix_pgp_fingerprint") : "") ||
     "";
 
-  const trustState = String(id.trustState || appState.trustState || "TRUST_ALLY").trim();
+  const trustState = normalizeTrustState(
+    liveId.trustState || winId.trustState || appState.trustState || storedId.trustState,
+    "TRUST_ALLY"
+  );
 
   return {
     wallet: normalizeNanoAddress(rawWallet),
@@ -122,7 +158,7 @@ export function createNanoWireExtension(getLocalIdentity, onPeerVerified) {
       return {
         wallet: normalizeNanoAddress(raw.wallet || raw.nanoAddress) || fallback.wallet,
         pgpFingerprint: normalizePgpFingerprint(raw.pgpFingerprint) || fallback.pgpFingerprint,
-        trustState: String(raw.trustState || fallback.trustState || "TRUST_ALLY").trim()
+        trustState: normalizeTrustState(raw.trustState, fallback.trustState)
       };
     }
 
@@ -136,6 +172,9 @@ export function createNanoWireExtension(getLocalIdentity, onPeerVerified) {
 
   function NanflixNanoExtension(wire) {
     this.wire = wire;
+    this._infoHash = String(wire?.torrent?.infoHash || "").trim().toLowerCase();
+    this._peerId = "";
+    this._lastAnnouncedSig = "";
     const self = this;
 
     const extPayload = this.onHandshakeExtend();
@@ -143,18 +182,39 @@ export function createNanoWireExtension(getLocalIdentity, onPeerVerified) {
       Object.assign(wire.extendedHandshake, extPayload);
     }
 
-    wire.nanflixAnnounceCredentials = () => self._announceLocalCredentials();
-    wire.nanflixAnnounceWallet = () => self._announceLocalCredentials();
+    wire.nanflixAnnounceCredentials = () => self._announceLocalCredentials(true);
+    wire.nanflixAnnounceWallet = () => self._announceLocalCredentials(true);
     wire.nanflixSendPaymentReceipt = (receipt) => self.sendPaymentReceipt(receipt);
+
+    if (typeof wire.once === "function") {
+      wire.once("close", () => {
+        self._lastAnnouncedSig = "";
+        self.wire = null;
+      });
+    }
 
     if (wire.peerExtendedHandshake) {
       queueMicrotask(() => {
+        if (!self.wire || self.wire.destroyed) return;
         self._ingestRemoteHandshake(wire.peerExtendedHandshake);
+        if (wire.peerExtendedHandshake?.m?.[EXTENSION_NAME]) {
+          self._announceLocalCredentials(false);
+        }
       });
     }
   }
 
   NanflixNanoExtension.prototype.name = EXTENSION_NAME;
+
+  NanflixNanoExtension.prototype.onHandshake = function (infoHash, peerId) {
+    const cleanHash = String(infoHash || "").trim().toLowerCase();
+    if (cleanHash) this._infoHash = cleanHash;
+    const hexId = normalizePeerIdHex(peerId);
+    if (hexId && this.wire) {
+      this._peerId = hexId;
+      this.wire.nanflixPeerIdHex = hexId;
+    }
+  };
 
   NanflixNanoExtension.prototype.onHandshakeExtend = function () {
     const { wallet, pgpFingerprint, trustState } = resolveLocalCredentials();
@@ -172,23 +232,29 @@ export function createNanoWireExtension(getLocalIdentity, onPeerVerified) {
     pgpFingerprint: rawFp,
     trustState: rawTrust
   } = {}) {
+    if (!this.wire || this.wire.destroyed) return;
+
     const wallet = normalizeNanoAddress(rawWallet);
     const pgpFingerprint = normalizePgpFingerprint(rawFp);
     if (!wallet && !pgpFingerprint) return;
 
     const local = resolveLocalCredentials();
     if (local.wallet && wallet && wallet === local.wallet) return;
+    if (local.pgpFingerprint && pgpFingerprint && pgpFingerprint === local.pgpFingerprint) return;
 
     const prevWallet = this.wire.nanflixPeerWallet || "";
     const prevFp = this.wire.nanflixPeerPgp || "";
 
     const nextWallet = wallet || prevWallet;
     const nextFp = pgpFingerprint || prevFp;
-    const nextTrust = decodeWireText(rawTrust) || this.wire.nanflixPeerTrust || "TRUST_ALLY";
+    const nextTrust = normalizeTrustState(rawTrust, this.wire.nanflixPeerTrust || "TRUST_ALLY");
 
     if (nextWallet === prevWallet && nextFp === prevFp) return;
 
-    const peerIdHex = normalizePeerIdHex(this.wire.peerId, this.wire.remoteAddress);
+    const peerIdHex = normalizePeerIdHex(
+      this.wire.peerId || this._peerId,
+      this.wire.remoteAddress
+    );
     const isDualVerified = Boolean(nextWallet && nextFp);
 
     this.wire.nanflixPeerWallet = nextWallet;
@@ -198,9 +264,10 @@ export function createNanoWireExtension(getLocalIdentity, onPeerVerified) {
     this.wire.nanflixDualVerified = isDualVerified;
     this.wire.nanflixPeerIdHex = peerIdHex;
 
-    if (nextWallet) {
+    if (nextWallet || nextFp) {
+      const walletLabel = nextWallet ? `${nextWallet.slice(0, 14)}...` : "XNO: PENDIENTE";
       NanFlixP2PLog.info(
-        `Peer verificado (${peerIdHex.slice(0, 10)}...): ${nextWallet.slice(0, 14)}...` +
+        `Peer verificado (${peerIdHex.slice(0, 10)}...): ${walletLabel}` +
           (nextFp ? ` | PGP: ${nextFp.slice(-16)}` : " | PGP: PENDIENTE")
       );
     }
@@ -230,9 +297,12 @@ export function createNanoWireExtension(getLocalIdentity, onPeerVerified) {
     });
   };
 
-  NanflixNanoExtension.prototype._announceLocalCredentials = function () {
+  NanflixNanoExtension.prototype._announceLocalCredentials = function (force = false) {
     const { wallet, pgpFingerprint, trustState } = resolveLocalCredentials();
-    if ((!wallet && !pgpFingerprint) || !this.wire?.extended) return;
+    if ((!wallet && !pgpFingerprint) || !this.wire?.extended || this.wire?.destroyed) return;
+
+    const sig = `${wallet}|${pgpFingerprint}|${trustState}`;
+    if (!force && this._lastAnnouncedSig === sig) return;
 
     if (this.wire.extendedHandshake) {
       this.wire.extendedHandshake.nanflix_xno = wallet || "";
@@ -252,6 +322,7 @@ export function createNanoWireExtension(getLocalIdentity, onPeerVerified) {
         })
       );
       this.wire.extended(EXTENSION_NAME, payload);
+      this._lastAnnouncedSig = sig;
     } catch (_) {
       // El peer remoto aún no anuncia soporte para la extensión
     }
@@ -271,19 +342,25 @@ export function createNanoWireExtension(getLocalIdentity, onPeerVerified) {
       !recipient ||
       !Number.isFinite(numericAmount) ||
       numericAmount <= 0 ||
-      !this.wire?.extended
+      !this.wire?.extended ||
+      this.wire?.destroyed
     ) {
       return false;
     }
+
+    const resolvedHash = String(infoHash || this._infoHash || this.wire?.torrent?.infoHash || "")
+      .trim()
+      .toLowerCase();
 
     try {
       const payload = new TextEncoder().encode(
         JSON.stringify({
           type: "NANO_PAYMENT_RECEIPT",
           txHash: cleanHash,
-          infoHash: String(infoHash || "").trim().toLowerCase(),
+          infoHash: resolvedHash,
           amountXno: numericAmount,
-          recipientWallet: recipient
+          recipientWallet: recipient,
+          destinatario: recipient
         })
       );
       this.wire.extended(EXTENSION_NAME, payload);
@@ -295,6 +372,9 @@ export function createNanoWireExtension(getLocalIdentity, onPeerVerified) {
 
   NanflixNanoExtension.prototype.onExtendedHandshake = function (handshake) {
     this._ingestRemoteHandshake(handshake);
+    if (handshake?.m?.[EXTENSION_NAME]) {
+      this._announceLocalCredentials(false);
+    }
   };
 
   NanflixNanoExtension.prototype.onMessage = function (buf) {
@@ -302,15 +382,25 @@ export function createNanoWireExtension(getLocalIdentity, onPeerVerified) {
     if (!msg) return;
 
     if (msg.type === "NANO_PAYMENT_RECEIPT") {
+      const cleanHash = decodeWireText(msg.txHash).toUpperCase();
+      const numericAmount = Number(msg.amountXno);
+      const recipient = normalizeNanoAddress(msg.recipientWallet ?? msg.destinatario);
+      if (!NANO_TX_HASH_REGEX.test(cleanHash) || !Number.isFinite(numericAmount) || numericAmount <= 0) {
+        return;
+      }
+
       if (typeof document !== "undefined") {
         document.dispatchEvent(
           new CustomEvent("nanflix:payment-receipt", {
             detail: {
-              txHash: String(msg.txHash || "").trim().toUpperCase(),
-              infoHash: String(msg.infoHash || "").trim().toLowerCase(),
-              amountXno: Number(msg.amountXno) || 0,
-              recipientWallet: normalizeNanoAddress(msg.recipientWallet),
-              peerId: normalizePeerIdHex(this.wire?.peerId, this.wire?.remoteAddress)
+              txHash: cleanHash,
+              infoHash: decodeWireText(msg.infoHash || this._infoHash).toLowerCase(),
+              amountXno: numericAmount,
+              recipientWallet: recipient,
+              peerId: normalizePeerIdHex(
+                this.wire?.peerId || this._peerId,
+                this.wire?.remoteAddress
+              )
             }
           })
         );

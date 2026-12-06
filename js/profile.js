@@ -14,6 +14,7 @@ import {
   shortenNano,
   randomHex,
   deriveRealNanoWallet,
+  normalizeNanoAddress,
   isValidNanoAddress,
   formatXno,
   copyToClipboard
@@ -59,6 +60,16 @@ function normalizeFingerprint(raw) {
     .toUpperCase();
 }
 
+function extractResponseNanoAddress(res) {
+  return normalizeNanoAddress(
+    res?.identity?.nanoAddress ||
+      res?.profile?.nanoAddress ||
+      res?.data?.nanoAddress ||
+      res?.nanoAddress ||
+      ""
+  );
+}
+
 function syncIdentityBridgeAndNotify(idState = state.identity) {
   const cleanFp = normalizeFingerprint(idState.activePgpFingerprint);
   if (cleanFp) {
@@ -68,9 +79,17 @@ function syncIdentityBridgeAndNotify(idState = state.identity) {
     }
   }
 
-  const cleanNano = String(idState.activeNanoAddress || "").trim();
+  const cleanNano = normalizeNanoAddress(idState.activeNanoAddress);
   if (cleanNano) {
-    idState.activeNanoAddress = cleanNano.toLowerCase().replace(/^xrb_/, "nano_");
+    idState.activeNanoAddress = cleanNano;
+  }
+
+  if (
+    idState.mode === "advanced" &&
+    !idState.unlockedSeed &&
+    idState.sovereign?.nanoSeed
+  ) {
+    idState.unlockedSeed = idState.sovereign.nanoSeed;
   }
 
   if (typeof window !== "undefined") {
@@ -123,7 +142,8 @@ function isSovereignAlreadyLinked(idState = state.identity) {
   return Boolean(
     idState.sovereignLinked &&
       idState.sovereign?.nanoAddress &&
-      idState.activeNanoAddress === idState.sovereign.nanoAddress
+      normalizeNanoAddress(idState.activeNanoAddress) ===
+        normalizeNanoAddress(idState.sovereign.nanoAddress)
   );
 }
 
@@ -178,6 +198,10 @@ function syncSovereignVaultUI(idState) {
   setText("advPgpPubKey", sov.pgpPublicKey);
   setText("advNanoAddr", sov.nanoAddress);
   setText("advNanoSeed", backupSecret);
+  const seedEl = $("advNanoSeed");
+  if (seedEl) {
+    seedEl.dataset.copyRaw = String(sov.nanoSeed || sov.nanoMnemonic || "").trim();
+  }
   setHidden("generatedVaultBox", false);
 
   setText("bindTargetSummary", `PGP:${sov.pgpShort} // ${shortenNano(sov.nanoAddress)}`);
@@ -232,9 +256,11 @@ export async function activateSimpleIdentity() {
     const idState = state.identity;
     const requestedAlias = idState.provisioned ? idState.activeAlias : "";
     const res = await apiProvisionSimple(requestedAlias, "", idState.userId);
+    const provisionedNano = extractResponseNanoAddress(res);
 
-    if (res?.ok && isValidNanoAddress(res.identity?.nanoAddress)) {
+    if (res?.ok && isValidNanoAddress(provisionedNano)) {
       state.identity.provisioned = true;
+      state.identity.activeNanoAddress = provisionedNano;
       applyRemoteSessionPayload(res);
       refreshAllViewsFromSession();
       saveSessionToStorage();
@@ -301,36 +327,44 @@ export async function generateSovereignIdentity() {
     const shortId = `0x${fullFp.slice(-8)}`;
 
     const wallet = deriveRealNanoWallet();
+    const cleanWalletAddr = normalizeNanoAddress(wallet.address);
 
     state.identity.sovereignGenerated = true;
     state.identity.sovereignLinked = false;
     state.identity.lastBindingCertificate = "";
+    state.identity.unlockedSeed = wallet.seed;
     state.identity.sovereign = {
       alias: fullAlias,
       pgpFingerprint: fullFp,
       pgpShort: shortId,
       pgpPublicKey: publicKey.trim(),
       pgpPrivateKey: privateKey.trim(),
-      nanoAddress: wallet.address,
+      nanoAddress: cleanWalletAddr,
       nanoSeed: wallet.seed,
       nanoMnemonic: wallet.mnemonic || ""
     };
 
     console.info(
-      `[NANFLIX PGP] Bóveda real generada: ${fullAlias} | PGP:${shortId} | XNO:${shortenNano(wallet.address)}`
+      `[NANFLIX PGP] Bóveda real generada: ${fullAlias} | PGP:${shortId} | XNO:${shortenNano(cleanWalletAddr)}`
     );
 
     if (!state.identity.provisionedInSheets) {
       const regRes = await apiRegisterAdvanced({
         alias: fullAlias,
-        nanoAddress: wallet.address,
+        nanoAddress: cleanWalletAddr,
         pgpFingerprint: fullFp,
         pgpPublicKey: publicKey.trim()
       });
 
       if (regRes?.ok) {
+        state.identity.mode = "advanced";
         state.identity.provisioned = true;
         state.identity.sovereignLinked = true;
+        state.identity.activeAlias = fullAlias;
+        state.identity.activePgpFingerprint = fullFp;
+        state.identity.activePgpShort = shortId;
+        state.identity.activePgpPublicKey = publicKey.trim();
+        state.identity.activeNanoAddress = cleanWalletAddr;
         applyRemoteSessionPayload(regRes);
         refreshAllViewsFromSession();
       } else {
@@ -375,11 +409,14 @@ export async function bindCentralizedToDecentralized() {
   }
 
   const sov = idState.sovereign;
+  const sovAddr = normalizeNanoAddress(sov.nanoAddress);
   const originPgp = normalizeFingerprint(idState.activePgpFingerprint || "");
-  const originNano = String(idState.activeNanoAddress || "").trim();
+  const originNano = normalizeNanoAddress(idState.activeNanoAddress || "");
 
-  if (originNano && originNano === sov.nanoAddress) {
+  if (originNano && originNano === sovAddr) {
+    idState.mode = "advanced";
     idState.sovereignLinked = true;
+    idState.unlockedSeed = sov.nanoSeed || idState.unlockedSeed || "";
     saveSessionToStorage();
     refreshAllViewsFromSession();
     return;
@@ -413,11 +450,12 @@ export async function bindCentralizedToDecentralized() {
     idState.provisioned = true;
     idState.sovereignLinked = true;
     idState.lastBindingCertificate = certificate;
+    idState.unlockedSeed = sov.nanoSeed || idState.unlockedSeed || "";
     idState.activeAlias = sov.alias;
     idState.activePgpFingerprint = normalizeFingerprint(sov.pgpFingerprint);
     idState.activePgpShort = sov.pgpShort;
     idState.activePgpPublicKey = sov.pgpPublicKey;
-    idState.activeNanoAddress = sov.nanoAddress;
+    idState.activeNanoAddress = sovAddr;
 
     saveSessionToStorage();
     refreshAllViewsFromSession();
@@ -426,7 +464,7 @@ export async function bindCentralizedToDecentralized() {
       userId: idState.userId,
       fromNanoAddress: originNano,
       fromPgpFingerprint: originPgp,
-      toNanoAddress: sov.nanoAddress,
+      toNanoAddress: sovAddr,
       toPgpFingerprint: sov.pgpFingerprint,
       toPgpPublicKey: sov.pgpPublicKey,
       toAlias: sov.alias,
@@ -443,7 +481,7 @@ export async function bindCentralizedToDecentralized() {
         res
       );
       addLedgerEntry(
-        `MIGRACIÓN SOBERANA (${sov.pgpShort} → ${shortenNano(sov.nanoAddress)})`,
+        `MIGRACIÓN SOBERANA (${sov.pgpShort} → ${shortenNano(sovAddr)})`,
         formatXno(state.balance),
         "in"
       );
@@ -494,6 +532,9 @@ export async function verifyPgpChallengeLogin() {
         idState.sovereign.pgpPrivateKey,
         passphrase
       );
+      if (idState.sovereign?.nanoSeed) {
+        idState.unlockedSeed = idState.sovereign.nanoSeed;
+      }
     }
 
     const nowStr = new Date().toLocaleTimeString("es-ES", { hour12: false });
@@ -656,16 +697,21 @@ export function bindProfileEvents() {
     if (!copyTrigger) return;
 
     const targetEl = $(copyTrigger.dataset.copyTarget);
-    const rawValue = targetEl?.textContent?.trim() || "";
+    const rawValue = (targetEl?.dataset.copyRaw || targetEl?.textContent || "").trim();
     if (!rawValue) return;
 
     try {
       await copyToClipboard(rawValue);
-      const prevText = copyTrigger.textContent;
+      if (!copyTrigger.dataset.originalLabel) {
+        copyTrigger.dataset.originalLabel = copyTrigger.textContent;
+      }
       copyTrigger.textContent = "✔ COPIADO";
-      setTimeout(() => {
-        copyTrigger.textContent = prevText;
+      clearTimeout(Number(copyTrigger.dataset.copyTimerId || 0));
+      const timerId = setTimeout(() => {
+        copyTrigger.textContent = copyTrigger.dataset.originalLabel;
+        delete copyTrigger.dataset.copyTimerId;
       }, 1500);
+      copyTrigger.dataset.copyTimerId = String(timerId);
     } catch (err) {
       console.warn("[NANFLIX PROFILE] No se pudo copiar al portapapeles:", err);
     }

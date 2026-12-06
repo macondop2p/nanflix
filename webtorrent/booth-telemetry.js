@@ -11,6 +11,8 @@ import {
   getOrCreateTorrentClient
 } from "./wt-client.js";
 
+let identityListenerBound = false;
+
 function getExistingTorrentClient() {
   if (typeof window === "undefined") return null;
   const candidate = window.nanflixTorrentClient || window.wtClient || null;
@@ -30,7 +32,36 @@ function isActiveScreeningTorrent(torrent) {
   return Boolean(activeHash && torrentHash && activeHash === torrentHash);
 }
 
+function announceBoothCredentialsOnAllWires(client) {
+  if (!client) return;
+  const torrents = Array.isArray(client.torrents)
+    ? client.torrents.filter((t) => t && !t.destroyed)
+    : [];
+
+  for (const torrent of torrents) {
+    if (!Array.isArray(torrent.wires)) continue;
+    for (const wire of torrent.wires) {
+      try {
+        wire?.nanflixAnnounceCredentials?.();
+      } catch (_) {}
+    }
+  }
+}
+
+function ensureIdentitySyncListener() {
+  if (identityListenerBound || typeof document === "undefined") return;
+  identityListenerBound = true;
+
+  document.addEventListener("nanflix:identity-updated", () => {
+    if (!state.boothActive) return;
+    const client = getExistingTorrentClient();
+    announceBoothCredentialsOnAllWires(client);
+  });
+}
+
 export function setBoothSeedingState(active) {
+  ensureIdentitySyncListener();
+
   const isBoothActive = Boolean(active);
   state.boothActive = isBoothActive;
 
@@ -92,15 +123,21 @@ export function getGlobalSwarmTelemetry() {
   let totalPeers = 0;
   let totalUploaded = 0;
   let totalDownloaded = 0;
+  let totalDownSpeed = 0;
+  let totalUpSpeed = 0;
 
   for (const t of torrents) {
     totalPeers += Number(t.numPeers) || 0;
     totalUploaded += Number(t.uploaded) || 0;
     totalDownloaded += Number(t.downloaded) || 0;
+    totalDownSpeed += Number(t.downloadSpeed) || 0;
+    totalUpSpeed += Number(t.uploadSpeed) || 0;
   }
 
   const uploaded = totalUploaded > 0 ? totalUploaded : Number(client.uploaded) || 0;
   const downloaded = totalDownloaded > 0 ? totalDownloaded : Number(client.downloaded) || 0;
+  const downSpeedBytes = totalDownSpeed > 0 ? totalDownSpeed : Number(client.downloadSpeed) || 0;
+  const upSpeedBytes = totalUpSpeed > 0 ? totalUpSpeed : Number(client.uploadSpeed) || 0;
 
   let ratio = 0;
   if (downloaded > 0) {
@@ -115,8 +152,8 @@ export function getGlobalSwarmTelemetry() {
     activeTorrents: torrents.length,
     totalPeers,
     uploadedChunks16KB: Math.floor(uploaded / (WIRE_CHUNK_BYTES || 16384)),
-    downloadSpeedKB: Number(((Number(client.downloadSpeed) || 0) / 1024).toFixed(1)),
-    uploadSpeedKB: Number(((Number(client.uploadSpeed) || 0) / 1024).toFixed(1)),
+    downloadSpeedKB: Number((downSpeedBytes / 1024).toFixed(1)),
+    uploadSpeedKB: Number((upSpeedBytes / 1024).toFixed(1)),
     ratio: Number(ratio.toFixed(2))
   };
 }

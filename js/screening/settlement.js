@@ -11,7 +11,11 @@ import {
   normalizeNanoAddress,
   isValidNanoAddress
 } from "../utils.js";
-import { updateBalancesUI, addLedgerEntry } from "../taquilla.js";
+import {
+  updateBalancesUI,
+  addLedgerEntry,
+  notifyPeerPaymentReceipt
+} from "../taquilla.js";
 import { torrentPeerRegistry } from "../../webtorrent/wt-client.js";
 import { NanFlixP2PLog } from "../../webtorrent/console-logs.js";
 import {
@@ -26,8 +30,82 @@ import {
   resolveFilmSplitPolicy
 } from "./accounting.js";
 
+const HEX_64_REGEX = /^[0-9A-F]{64}$/;
+
 function normalizeInfoHash(infoHash) {
   return String(infoHash || "").trim().toLowerCase();
+}
+
+function safeParseRawBigInt(rawStr) {
+  const clean = String(rawStr || "").trim();
+  return /^\d+$/.test(clean) ? BigInt(clean) : 0n;
+}
+
+function resolveTxHashesForRecipients(txHashes, recipients) {
+  if (!txHashes || !Array.isArray(recipients) || recipients.length === 0) {
+    return [];
+  }
+
+  if (Array.isArray(txHashes)) {
+    return recipients.map((recipient, idx) => {
+      const item = txHashes[idx];
+      if (typeof item === "string") {
+        const clean = item.trim().toUpperCase();
+        return {
+          recipient,
+          txHash: HEX_64_REGEX.test(clean) ? clean : ""
+        };
+      }
+      if (item && typeof item === "object") {
+        const matched =
+          txHashes.find(
+            (entry) =>
+              normalizeNanoAddress(entry?.address || entry?.toAddress) === recipient.address
+          ) || item;
+        const clean = String(matched?.txHash || matched?.hash || "").trim().toUpperCase();
+        return {
+          recipient,
+          txHash: HEX_64_REGEX.test(clean) ? clean : ""
+        };
+      }
+      return { recipient, txHash: "" };
+    });
+  }
+
+  if (typeof txHashes === "string") {
+    const clean = txHashes.trim().toUpperCase();
+    return [
+      {
+        recipient: recipients[0],
+        txHash: HEX_64_REGEX.test(clean) ? clean : ""
+      }
+    ];
+  }
+
+  return [];
+}
+
+function dispatchRecipientReceipts(settledEntries, infoHash) {
+  for (const { recipient, txHash } of settledEntries) {
+    if (!recipient || !HEX_64_REGEX.test(txHash)) continue;
+
+    const detail = {
+      infoHash,
+      peerId: recipient.peerId || "",
+      role: recipient.role,
+      recipientWallet: recipient.address,
+      amountXno: recipient.amountXno,
+      txHash
+    };
+
+    notifyPeerPaymentReceipt(detail);
+
+    if (typeof document !== "undefined") {
+      document.dispatchEvent(
+        new CustomEvent("nanflix:payment-settled", { detail })
+      );
+    }
+  }
 }
 
 export function getWeightedPeerContributions(infoHash, fallbackWallets, senderAddress) {
@@ -106,7 +184,7 @@ export function buildSettlementRecipients({
       distributedNodesDeci += peerDeci;
 
       const peerRaw = deciChkToRawString(peerDeci);
-      if (BigInt(peerRaw) >= MIN_RECIPIENT_RAW) {
+      if (safeParseRawBigInt(peerRaw) >= MIN_RECIPIENT_RAW) {
         recipients.push({
           role: "SEEDER",
           address: peer.wallet,
@@ -119,22 +197,28 @@ export function buildSettlementRecipients({
         });
       }
     });
-  } else if (split.mode === "LICENSED" && nodesPoolDeciChk > 0) {
-    creatorDeciChk += nodesPoolDeciChk;
-    nodesPoolDeciChk = 0;
+  } else if (nodesPoolDeciChk > 0) {
+    if (split.mode === "LICENSED") {
+      creatorDeciChk += nodesPoolDeciChk;
+      nodesPoolDeciChk = 0;
+    } else {
+      theaterDeciChk += nodesPoolDeciChk;
+      nodesPoolDeciChk = 0;
+    }
   }
 
   const creatorRaw = deciChkToRawString(creatorDeciChk);
   const creatorAddr = normalizeNanoAddress(film.creatorWallet);
   if (
     split.mode === "LICENSED" &&
-    BigInt(creatorRaw) >= MIN_RECIPIENT_RAW &&
+    safeParseRawBigInt(creatorRaw) >= MIN_RECIPIENT_RAW &&
     isValidNanoAddress(creatorAddr) &&
     creatorAddr !== normalizedSender
   ) {
     recipients.unshift({
       role: "CREATOR",
       address: creatorAddr,
+      peerId: "creator",
       infoHash: cleanHash,
       deciChk: creatorDeciChk,
       chk: creatorDeciChk / 10,
@@ -146,13 +230,14 @@ export function buildSettlementRecipients({
   const theaterRaw = deciChkToRawString(theaterDeciChk);
   const theaterAddr = normalizeNanoAddress(NANO_CONFIG.theaterWallet);
   if (
-    BigInt(theaterRaw) >= MIN_RECIPIENT_RAW &&
+    safeParseRawBigInt(theaterRaw) >= MIN_RECIPIENT_RAW &&
     isValidNanoAddress(theaterAddr) &&
     theaterAddr !== normalizedSender
   ) {
     recipients.push({
       role: "THEATER",
       address: theaterAddr,
+      peerId: "theater",
       infoHash: cleanHash,
       deciChk: theaterDeciChk,
       chk: theaterDeciChk / 10,
@@ -173,7 +258,9 @@ export async function settleScreeningSession({
   onStatusChange = () => {},
   onSettledSync = () => {}
 }) {
-  if (!film || session.autoSettlementDone || session.settlementInFlight) return null;
+  if (!film || !session || session.autoSettlementDone || session.settlementInFlight) {
+    return null;
+  }
 
   const cleanHash = normalizeInfoHash(infoHash);
   const senderAddr = normalizeNanoAddress(state.identity?.activeNanoAddress);
@@ -265,8 +352,13 @@ export async function settleScreeningSession({
     const tPct = Math.round((split.theater || 0) * 100);
     const splitTag = split.mode === "LICENSED" ? `${cPct}/${nPct}/${tPct}` : `${nPct}/${tPct}`;
 
-    const primaryHash = Array.isArray(txHashes) ? txHashes[0] : String(txHashes || "");
+    const settledEntries = resolveTxHashesForRecipients(txHashes, recipients);
+    const primaryHash =
+      settledEntries.find((entry) => entry.txHash)?.txHash || "";
+
     if (txHashes) {
+      dispatchRecipientReceipts(settledEntries, cleanHash);
+
       addLedgerEntry(
         `FUNCIÓN [${splitTag}]: ${film.title} (${formatChk(totalPaidChk, { compact: true })})`,
         `-${paidLabel}`,
@@ -298,6 +390,7 @@ export async function settleScreeningSession({
 }
 
 export function refundSessionEscrow(session) {
+  if (!session) return;
   if (session.preAuthorizedEscrowXno > 0) {
     state.balance = roundExactXno(state.balance + session.preAuthorizedEscrowXno, 12);
     session.preAuthorizedEscrowXno = 0;

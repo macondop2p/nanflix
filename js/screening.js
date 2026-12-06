@@ -54,6 +54,9 @@ let closingInProgress = false;
 let activeTorrentInfoHash = "";
 let lastStreamError = "";
 let bep10GraceTimer = null;
+let activeSettlementPromise = null;
+let rawDownloadedPiecesAcc = 0;
+let rawUploadedPiecesAcc = 0;
 
 const defaultSwarmStats = () => ({
   peers: 0,
@@ -92,6 +95,9 @@ function clearBep10GraceTimer() {
 
 function resetSessionState(preAuth = { chk: 0, xno: 0 }) {
   clearBep10GraceTimer();
+  activeSettlementPromise = null;
+  rawDownloadedPiecesAcc = 0;
+  rawUploadedPiecesAcc = 0;
   session.preAuthorizedEscrowChk = preAuth.chk;
   session.preAuthorizedEscrowXno = preAuth.xno;
   session.actualTorrentChk = preAuth.hasExactMetadata ? preAuth.chk : 0;
@@ -132,9 +138,27 @@ function getAllVerifiedPeerWallets() {
         ...getRegistryPeerWallets(activeTorrentInfoHash)
       ]
         .map(normalizeNanoAddress)
-        .filter(addr => isValidNanoAddress(addr))
+        .filter((addr) => isValidNanoAddress(addr))
     )
   );
+}
+
+function syncConsumedWithLiveProgress(film) {
+  if (!film || session.autoSettlementDone) return;
+  const chkPerPiece = getPieceRateChk(film);
+  const trackedChk = liveSwarmStats.downloadedPieces16KB * chkPerPiece;
+  const maxAllowedChk =
+    session.preAuthorizedEscrowChk > 0
+      ? session.preAuthorizedEscrowChk
+      : Math.max(trackedChk, session.actualTorrentChk);
+
+  const nextChk = Math.min(maxAllowedChk, Math.max(session.exactConsumedChk, trackedChk));
+  if (nextChk > session.exactConsumedChk) {
+    session.exactConsumedChk = nextChk;
+    session.exactConsumedXno = chkToXno(session.exactConsumedChk);
+    state.sessionSpent = roundExactXno(Math.max(MIN_FLOOR_XNO, session.exactConsumedXno), 10);
+    updateScreeningCostDisplay(session);
+  }
 }
 
 function reconcileEscrowWithTorrentMetadata(torrent, film) {
@@ -163,6 +187,7 @@ function reconcileEscrowWithTorrentMetadata(torrent, film) {
       session.preAuthorizedEscrowXno = requiredXno;
     }
 
+    syncConsumedWithLiveProgress(film);
     updateBalancesUI();
     updateEscrowStatusUI("ESCROW", session.preAuthorizedEscrowXno);
     NanFlixP2PLog.info(
@@ -171,27 +196,38 @@ function reconcileEscrowWithTorrentMetadata(torrent, film) {
   }
 }
 
-async function triggerAutoSettlement(film, trigger) {
-  return settleScreeningSession({
+function triggerAutoSettlement(film, trigger) {
+  if (activeSettlementPromise) {
+    return activeSettlementPromise;
+  }
+
+  const run = settleScreeningSession({
     film,
     session,
     trigger,
     infoHash: activeTorrentInfoHash,
     fallbackWallets: getAllVerifiedPeerWallets(),
-    onStatusChange: mode => updateEscrowStatusUI(mode, session.preAuthorizedEscrowXno),
+    onStatusChange: (mode) => updateEscrowStatusUI(mode, session.preAuthorizedEscrowXno),
     onSettledSync: () => {
       state.sessionSettled = true;
       state.sessionSpent = roundExactXno(Math.max(MIN_FLOOR_XNO, session.exactConsumedXno), 10);
       updateScreeningCostDisplay(session);
     }
+  }).finally(() => {
+    if (activeSettlementPromise === run) {
+      activeSettlementPromise = null;
+    }
   });
+
+  activeSettlementPromise = run;
+  return run;
 }
 
 const streamPlayer = createStreamPlayerManager({
   onVideoStateChange: ({ error }) => {
     if (typeof error === "string") lastStreamError = error;
   },
-  onSwarmStats: stats => {
+  onSwarmStats: (stats) => {
     liveSwarmStats = { ...liveSwarmStats, ...stats };
     updateLiveRoomTelemetry(state.activeFilm, liveSwarmStats, getAllVerifiedPeerWallets());
     syncReelAnimationWithChunks(liveSwarmStats);
@@ -206,6 +242,13 @@ const streamPlayer = createStreamPlayerManager({
     }
 
     session.downloadCompleted100 = true;
+    if (film && session.actualTorrentChk > session.exactConsumedChk) {
+      session.exactConsumedChk = session.actualTorrentChk;
+      session.exactConsumedXno = chkToXno(session.exactConsumedChk);
+      state.sessionSpent = roundExactXno(Math.max(MIN_FLOOR_XNO, session.exactConsumedXno), 10);
+      updateScreeningCostDisplay(session);
+    }
+
     if (!film || session.autoSettlementDone || session.settlementInFlight) return;
 
     const connectedPeers = Math.max(
@@ -240,7 +283,7 @@ const streamPlayer = createStreamPlayerManager({
       `Nodo aportante BEP-10 registrado: ${wallet.slice(0, 14)}... (${String(peerId || "").slice(0, 8)})`
     );
   },
-  onStreamError: msg => {
+  onStreamError: (msg) => {
     lastStreamError = msg;
   }
 });
@@ -253,16 +296,26 @@ function handleP2PChunkTransfer(event) {
   const chunkHash = String(detail.infoHash || "").toLowerCase();
   if (activeTorrentInfoHash && chunkHash && chunkHash !== activeTorrentInfoHash) return;
 
-  const piecesDelta = Math.round(Number(detail.piecesDelta) || 0);
-  if (piecesDelta <= 0) return;
+  const rawDelta = Number(detail.piecesDelta) || 0;
+  if (rawDelta <= 0) return;
 
   if (detail.direction === "upload") {
-    liveSwarmStats.uploadedPieces16KB += piecesDelta;
-    syncReelAnimationWithChunks(liveSwarmStats);
+    rawUploadedPiecesAcc += rawDelta;
+    const wholeUp = Math.floor(rawUploadedPiecesAcc);
+    if (wholeUp > 0) {
+      rawUploadedPiecesAcc -= wholeUp;
+      liveSwarmStats.uploadedPieces16KB += wholeUp;
+      syncReelAnimationWithChunks(liveSwarmStats);
+    }
     return;
   }
 
   if (detail.direction !== "download") return;
+
+  rawDownloadedPiecesAcc += rawDelta;
+  const piecesDelta = Math.floor(rawDownloadedPiecesAcc);
+  if (piecesDelta <= 0) return;
+  rawDownloadedPiecesAcc -= piecesDelta;
 
   liveSwarmStats.downloadedPieces16KB += piecesDelta;
 
@@ -336,6 +389,7 @@ export function openScreening(filmId) {
 
   state.balance = roundExactXno(Math.max(0, state.balance - session.preAuthorizedEscrowXno), 12);
   state.activeFilm = film;
+  state.activeSession = session;
   state.sessionSettled = false;
   state.sessionSpent = 0;
   state.elapsedSeconds = 0;
@@ -426,6 +480,10 @@ export async function closeScreening() {
   const finishedFilm = state.activeFilm;
 
   try {
+    if (activeSettlementPromise) {
+      await activeSettlementPromise;
+    }
+
     if (finishedFilm && !session.autoSettlementDone) {
       if (session.downloadCompleted100 || session.exactConsumedChk >= MIN_CHAIN_TX_CHK) {
         const result = await triggerAutoSettlement(
@@ -440,7 +498,7 @@ export async function closeScreening() {
       }
     }
 
-    streamPlayer.detach({ preserveBoothSeeding: false });
+    streamPlayer.detach({ preserveBoothSeeding: Boolean(state.boothActive) });
 
     if (finishedFilm) {
       state.sessionSettled = false;
@@ -450,6 +508,7 @@ export async function closeScreening() {
     }
   } finally {
     state.activeFilm = null;
+    state.activeSession = null;
     activeTorrentInfoHash = "";
     lastStreamError = "";
     liveSwarmStats = defaultSwarmStats();
@@ -469,7 +528,7 @@ export function bindScreeningEvents() {
 
   $("closePlayerBtn")?.addEventListener("click", closeScreening);
 
-  document.addEventListener("click", e => {
+  document.addEventListener("click", (e) => {
     const screenTrigger = e.target.closest("[data-screen-id]");
     if (screenTrigger) {
       openScreening(screenTrigger.dataset.screenId);

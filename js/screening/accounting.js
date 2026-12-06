@@ -12,14 +12,20 @@ import {
 } from "../utils.js";
 import { WIRE_CHUNK_BYTES } from "../../webtorrent/wt-client.js";
 
-export const MIN_CHAIN_TX_CHK = Math.max(1, Number(NANO_CONFIG.minChainTxChk) || 1);
-export const MIN_CHAIN_TX_XNO = Number(NANO_CONFIG.minChainTxXno) || 0.0000000001;
-export const MIN_FLOOR_CHK = Math.max(1, Number(NANO_CONFIG.minFloorChk) || 100);
-export const MIN_FLOOR_XNO = Number(NANO_CONFIG.minFloorXno) || 0.00000001;
+function parseSafeRawBigInt(rawVal, fallbackBigInt) {
+  const clean = String(rawVal ?? "").trim();
+  return /^\d+$/.test(clean) ? BigInt(clean) : fallbackBigInt;
+}
+
+export const MIN_CHAIN_TX_CHK = Math.max(1, Number(NANO_CONFIG?.minChainTxChk) || 1);
+export const MIN_CHAIN_TX_XNO = Number(NANO_CONFIG?.minChainTxXno) || 0.0000000001;
+export const MIN_FLOOR_CHK = Math.max(1, Number(NANO_CONFIG?.minFloorChk) || 100);
+export const MIN_FLOOR_XNO = Number(NANO_CONFIG?.minFloorXno) || 0.00000001;
 
 export const RAW_PER_DECI_CHK = 10n ** 19n; // 0.1 CHK = 10^19 raw (10^-11 XNO)
-export const MIN_RECIPIENT_RAW = BigInt(
-  NANO_CONFIG.minRecipientRaw || NANO_CONFIG.minReceivableRaw || "10000000000000000000"
+export const MIN_RECIPIENT_RAW = parseSafeRawBigInt(
+  NANO_CONFIG?.minRecipientRaw ?? NANO_CONFIG?.minReceivableRaw,
+  10n ** 19n
 ); // 0.1 CHK = 10^19 raw
 
 export function roundExactXno(val, decimals = 12) {
@@ -34,9 +40,14 @@ export function deciChkToRawString(deciChk) {
 
 export function deciChkToXno(deciChk) {
   const safeDeci = BigInt(Math.max(0, Math.round(Number(deciChk) || 0)));
-  const wholeChks = Number(safeDeci / 10n);
-  const tenthChk = Number(safeDeci % 10n);
-  return roundExactXno(utilsChkToXno(wholeChks, 12) + tenthChk * 1e-11, 12);
+  if (safeDeci <= 0n) return 0;
+
+  const rawTotal = safeDeci * RAW_PER_DECI_CHK;
+  const padded = rawTotal.toString().padStart(31, "0");
+  const intPart = padded.slice(0, -30).replace(/^0+/, "") || "0";
+  const fracPart = padded.slice(-30).slice(0, 12).replace(/0+$/, "");
+  const numericStr = fracPart ? `${intPart}.${fracPart}` : intPart;
+  return roundExactXno(Number(numericStr), 12);
 }
 
 export function chkToXno(chk) {
@@ -52,9 +63,9 @@ export function getPieceRateChk(film) {
   const rateXno =
     Number(film?.pricePerChunkXno) > 0
       ? Number(film.pricePerChunkXno)
-      : Number(NANO_CONFIG.pricePerChunkXno) > 0
+      : Number(NANO_CONFIG?.pricePerChunkXno) > 0
         ? Number(NANO_CONFIG.pricePerChunkXno)
-        : CHK_CONFIG.xnoPerChk || 0.0000000001;
+        : CHK_CONFIG?.xnoPerChk || 0.0000000001;
 
   return Math.max(1, xnoToChk(rateXno));
 }
@@ -69,11 +80,11 @@ function normalizeSplitRatios(rawSplit, fallback) {
     return { ...fallback };
   }
 
-  return {
-    creator: Number((c / sum).toFixed(4)),
-    seeders: Number((s / sum).toFixed(4)),
-    theater: Number((t / sum).toFixed(4))
-  };
+  const creator = Number((c / sum).toFixed(4));
+  const theater = Number((t / sum).toFixed(4));
+  const seeders = Number(Math.max(0, 1 - creator - theater).toFixed(4));
+
+  return { creator, seeders, theater };
 }
 
 export function resolveFilmSplitPolicy(film, senderAddress = "") {
@@ -82,11 +93,11 @@ export function resolveFilmSplitPolicy(film, senderAddress = "") {
     : { creator: 0.50, seeders: 0.40, theater: 0.10 };
 
   const licensedRatios = normalizeSplitRatios(
-    NANO_CONFIG.revenueSplitLicensed || NANO_CONFIG.revenueSplit,
+    NANO_CONFIG?.revenueSplitLicensed || NANO_CONFIG?.revenueSplit,
     defaultLicensed
   );
   const freeRatios = normalizeSplitRatios(
-    NANO_CONFIG.revenueSplitFree,
+    NANO_CONFIG?.revenueSplitFree,
     { creator: 0.00, seeders: 0.90, theater: 0.10 }
   );
 

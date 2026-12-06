@@ -150,8 +150,8 @@ export const NANO_CONFIG = deepFreeze({
   pricePerChunkXno: DEDICATED_NODE_CONFIG.pricePerPieceXno,
   minChainTxChk: MIN_CHAIN_TX_CHK,
   minChainTxXno: Number((MIN_CHAIN_TX_CHK * CHK_CONFIG.xnoPerChk).toFixed(10)), // 0.0000000001 XNO (1 CHK)
-  minReceivableRaw: (BigInt(MIN_CHAIN_TX_CHK) * CHK_CONFIG.rawPerChk).toString(), // "100000000000000000000" (1 CHK)
   minRecipientRaw: (CHK_CONFIG.rawPerChk / 10n).toString(), // "10000000000000000000" (0.1 CHK = 1 deci-CHK)
+  minReceivableRaw: (CHK_CONFIG.rawPerChk / 10n).toString(), // "10000000000000000000" (detecta bloques desde 0.1 CHK)
   minFloorChk: MIN_FLOOR_CHARGE_CHK,
   minFloorXno: Number((MIN_FLOOR_CHARGE_CHK * CHK_CONFIG.xnoPerChk).toFixed(10)), // 0.00000001 XNO (100 CHK)
   minBalanceToPlayChk: MIN_FLOOR_CHARGE_CHK,

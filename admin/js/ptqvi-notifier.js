@@ -29,32 +29,29 @@ function logPtqvi(level, message, { ui = false, meta = null } = {}) {
 }
 
 function normalizeNanoAddress(addr) {
-  return String(addr || "").trim().toLowerCase().replace(/^xrb_/, "nano_");
+  return String(addr || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^xrb_/, "nano_");
 }
 
 function extractBtihKey(magnetURI) {
   const raw = String(magnetURI || "").trim();
-  const match = raw.match(/xt=urn:btih:([0-9a-f]{40})/i);
+  const match = raw.match(/xt=urn:btih:([0-9a-f]{40}|[a-z2-7]{32})/i);
   return match ? match[1].toLowerCase() : raw.toLowerCase();
 }
 
 function getPtqviApiBase() {
   const settings = getRuntimeSettings();
   const raw = String(
-    settings.dedicatedSeederApi ||
-    ADMIN_CONFIG.dedicatedNode?.seederHttpUrl ||
-    "http://127.0.0.1:9000/api"
+    settings.dedicatedSeederApi || ADMIN_CONFIG.dedicatedNode?.seederHttpUrl || "http://127.0.0.1:9000/api"
   ).trim();
   return raw.replace(/\/+$/, "");
 }
 
 function getPreferredLocalTracker() {
   const settings = getRuntimeSettings();
-  return String(
-    settings.dedicatedTracker ||
-    ADMIN_CONFIG.dedicatedNode?.trackerWsUrl ||
-    "ws://127.0.0.1:8000"
-  ).trim();
+  return String(settings.dedicatedTracker || ADMIN_CONFIG.dedicatedNode?.trackerWsUrl || "ws://127.0.0.1:8000").trim();
 }
 
 /**
@@ -104,11 +101,7 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 12000) {
     if (err.name === "AbortError") {
       throw new Error(`Tiempo de espera agotado (${timeoutMs / 1000}s) conectando con PTQVI.`);
     }
-    if (
-      typeof window !== "undefined" &&
-      window.location?.protocol === "https:" &&
-      String(url).startsWith("http://")
-    ) {
+    if (typeof window !== "undefined" && window.location?.protocol === "https:" && String(url).startsWith("http://")) {
       throw new Error(
         `Bloqueo HTTPS → HTTP hacia ${url}. Abre nanflix-admin en http://localhost/... o verifica que el nodo PTQVI esté activo.`
       );
@@ -162,9 +155,7 @@ async function executeReplicationFlow({
   logPtqvi("debug", `Consultando estado y wallet receptora en ${apiBase}/status...`);
 
   const nodeStatus = await fetchPtqviNodeInfo(apiBase);
-  const ptqviWallet = normalizeNanoAddress(
-    nodeStatus?.nano?.walletAddress || nodeStatus?.nodeWalletAddress || ""
-  );
+  const ptqviWallet = normalizeNanoAddress(nodeStatus?.nano?.walletAddress || nodeStatus?.nodeWalletAddress || "");
 
   const feeAmount = Number(replicationFeeXno);
   const effectiveFee = Number.isFinite(feeAmount) && feeAmount >= 0 ? feeAmount : 0.0001;
@@ -180,13 +171,12 @@ async function executeReplicationFlow({
   const activeKeyType = String(sessionStorage.getItem(SESSION_KEYTYPE_KEY) || "seed");
   const activeIndex = Number.parseInt(sessionStorage.getItem(SESSION_INDEX_KEY) || "0", 10) || 0;
   const activeSender = normalizeNanoAddress(
-    adminNanoAddress ||
-    localStorage.getItem(LOCAL_ADDR_KEY) ||
-    getRuntimeSettings().theaterWallet ||
-    ""
+    adminNanoAddress || localStorage.getItem(LOCAL_ADDR_KEY) || getRuntimeSettings().theaterWallet || ""
   );
 
-  let txHash = String(existingTxHash || "").trim().toUpperCase();
+  let txHash = String(existingTxHash || "")
+    .trim()
+    .toUpperCase();
 
   // 1. Ejecutar bloque SEND on-chain hacia la wallet de PTQVI (si no se pasó un comprobante previo)
   if (!txHash && effectiveFee > 0 && isValidNanoAddress(ptqviWallet)) {
@@ -235,11 +225,8 @@ async function executeReplicationFlow({
 
   // 2. Preparar Magnet con tracker local del nodo dedicado para enlace WebRTC inmediato
   const directMagnetURI = injectLocalTracker(reel.magnetURI);
-  const resolvedSecret = String(
-    adminSecret || document.getElementById("adminApiSecretInput")?.value || ""
-  ).trim();
+  const resolvedPtqviToken = String(adminSecret || localStorage.getItem("ptqvi_admin_token") || "").trim();
 
-  // 3. Notificar a PTQVI con el comprobante txHash para que inicie la descarga
   logPtqvi("info", `Enviando orden de replicación "${reel.title || "Bobina"}" a ${apiBase}/torrents/replicate...`);
 
   try {
@@ -249,7 +236,7 @@ async function executeReplicationFlow({
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(resolvedSecret ? { "X-Admin-Secret": resolvedSecret } : {})
+          ...(resolvedPtqviToken ? { "X-PTQVI-Token": resolvedPtqviToken } : {})
         },
         body: JSON.stringify({
           magnetURI: directMagnetURI,
